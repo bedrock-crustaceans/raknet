@@ -1514,6 +1514,7 @@ impl RakSession {
             packet_id::CONNECTED_PING => self.handle_connected_ping(&mut cursor, now)?,
             packet_id::CONNECTED_PONG => self.handle_connected_pong(&mut cursor, now)?,
             packet_id::DISCONNECT => self.handle_disconnect(&mut cursor, now)?,
+            packet_id::DETECT_LOST_CONNECTIONS if buf.len() == 1 => {}
             _ => {
                 self.stats.message_received(now);
                 self.output.push_back(RakSessionOutput::Packet(buf));
@@ -3276,6 +3277,21 @@ mod tests {
         a.handle(RakSessionInput::Update(t0 + Duration::from_millis(2100)))
             .unwrap();
         assert_eq!(disconnect_reason(&a), Some(RakDisconnectReason::Timeout));
+    }
+
+    #[test]
+    fn legacy_keepalives_are_not_delivered() {
+        let mut session = session(1, 1);
+        let now = SystemTime::now();
+        let keepalive = Frame::new(
+            RakReliability::Reliable,
+            Bytes::from_static(&[packet_id::DETECT_LOST_CONNECTIONS]),
+        );
+
+        session.handle(datagram(0, vec![keepalive])).unwrap();
+        session.tick(now).unwrap();
+
+        assert!(packets(&mut session).is_empty());
     }
 
     #[test]
