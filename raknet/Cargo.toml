@@ -20,6 +20,7 @@ bytes = "1.11"
 facet = { version = "0.46", features = ["net", "bytes"] }
 
 [dev-dependencies]
+criterion = "0.8.2"
 facet-json = "0.46"
 
 [features]
@@ -27,3 +28,7 @@ unchecked = []
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[bench]]
+name = "session"
+harness = false

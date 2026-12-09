@@ -72,3 +72,19 @@ A RakNet transport library written in Rust.
         }
     }
     ```
+
+### Development
+
+```sh
+cargo test --workspace --all-features
+cargo bench -p raknet
+cargo deny check
+```
+
+Fuzzing needs nightly Rust and [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz), and runs best on Linux:
+
+```sh
+cargo +nightly fuzz run session   # two sessions exchanging arbitrary datagrams and sends
+cargo +nightly fuzz run server    # handshakes, bans and arbitrary datagrams from several peers
+cargo +nightly fuzz run client    # a client fed arbitrary replies
+```
