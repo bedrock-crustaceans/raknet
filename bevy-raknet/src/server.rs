@@ -124,7 +124,7 @@ impl RakServer {
         let _ = self.intl.handle(RakServerInput::SetMaxConnections(val));
     }
 
-    /// Ignores datagrams from `ip` for `duration`.
+    /// Bans `ip` for `duration`: its connection attempts and pings get a ban notice, and everything else it sends is dropped.
     pub fn block(&mut self, ip: IpAddr, duration: Duration) {
         let _ = self
             .intl

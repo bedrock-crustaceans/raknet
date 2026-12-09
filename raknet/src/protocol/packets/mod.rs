@@ -2,6 +2,7 @@ pub mod ack;
 pub mod already_connected;
 pub mod connected_ping;
 pub mod connected_pong;
+pub mod connection_banned;
 pub mod connection_request;
 pub mod connection_request_accepted;
 pub mod disconnect;

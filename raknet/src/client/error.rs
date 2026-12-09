@@ -34,6 +34,9 @@ pub enum RakClientError {
     #[error("Recently Connected")]
     /// The server refused because this address disconnected moments ago.
     RecentlyConnected,
+    #[error("Connection Banned")]
+    /// The server has banned this address.
+    ConnectionBanned,
     #[error("No Free Incoming Connections")]
     /// The server is full.
     NoFreeIncomingConnections,

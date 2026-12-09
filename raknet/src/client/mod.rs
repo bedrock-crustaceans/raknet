@@ -204,6 +204,10 @@ impl Sans for RakClient {
                                 );
                                 return Err(self.abort(RakClientError::NoFreeIncomingConnections));
                             }
+                            packet_id::CONNECTION_BANNED => {
+                                debug!("RakClient connection failed because this IP is banned");
+                                return Err(self.abort(RakClientError::ConnectionBanned));
+                            }
                             packet_id::IP_RECENTLY_CONNECTED => {
                                 debug!(
                                     "RakClient connection failed because this IP recently connected"
@@ -513,6 +517,7 @@ impl RakClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::packets::connection_banned::ConnectionBanned;
     use crate::util::flags;
     use bytes::Bytes;
 
@@ -686,6 +691,22 @@ mod tests {
             matches!(result, Err(RakClientError::InvalidMtu(20))),
             "got {result:?}"
         );
+    }
+
+    #[test]
+    fn a_ban_notice_fails_the_connect() {
+        let mut client = RakClient::new(RakClientConfig::default());
+        let addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        client.state = RakClientState::Handshake1(addr);
+
+        let notice = encoded(ConnectionBanned { guid: 1 });
+        let result = client.handle(RakClientInput::Datagram(notice, addr, SystemTime::now()));
+
+        assert!(
+            matches!(result, Err(RakClientError::ConnectionBanned)),
+            "got {result:?}"
+        );
+        assert!(!client.is_connecting());
     }
 
     #[test]

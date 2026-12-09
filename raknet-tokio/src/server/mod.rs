@@ -67,7 +67,7 @@ impl RakServer {
         }
     }
 
-    /// Drops every datagram from `ip` for `duration`. Takes effect once the server is running.
+    /// Bans `ip` for `duration`: its connection attempts and pings get a ban notice, and everything else it sends is dropped. Takes effect once the server is running.
     pub fn block(&mut self, ip: IpAddr, duration: Duration) {
         if let RakServerState::Running(Running { msg_tx, .. }) = &mut self.state {
             let _ = msg_tx.send(RakServerMsg::Block(ip, duration));

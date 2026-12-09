@@ -15,7 +15,7 @@ pub enum RakServerInput {
     RemoveSession(RakSessionId, SystemTime),
     /// Run timers: cookie rotation, block expiry and pending handshakes.
     Update(SystemTime),
-    /// Drop every datagram from the IP address for the duration.
+    /// Ban the IP address for the duration: its connection attempts and pings are answered with a ban notice, and everything else it sends is dropped.
     Block(IpAddr, Duration, SystemTime),
     /// Lift a block set with `Block`.
     Unblock(IpAddr),

@@ -5,6 +5,7 @@ pub mod output;
 
 use crate::protocol::codec::{RakCodec, RakCodecHelper};
 use crate::protocol::packets::already_connected::AlreadyConnected;
+use crate::protocol::packets::connection_banned::ConnectionBanned;
 use crate::protocol::packets::connection_request::ConnectionRequest;
 use crate::protocol::packets::connection_request_accepted::ConnectionRequestAccepted;
 use crate::protocol::packets::incompatible_protocol::IncompatibleProtocol;
@@ -85,7 +86,17 @@ impl Sans for RakServer {
                     return Ok(());
                 };
 
-                if self.blocked(addr.ip(), now) || self.blocked_addr(addr, now) {
+                if self.blocked(addr.ip(), now) {
+                    if header & flags::VALID == 0 {
+                        let banned = ConnectionBanned {
+                            guid: self.config.guid,
+                        };
+                        self.output
+                            .push_back(RakServerOutput::SocketDatagram(banned.serialized()?, addr));
+                    }
+                    return Ok(());
+                }
+                if self.blocked_addr(addr, now) {
                     return Ok(());
                 }
 
@@ -984,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_ip_is_ignored_until_unblocked() {
+    fn a_blocked_ip_is_banned_until_unblocked() {
         let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
         let mut server = RakServer::new(RakServerConfig::default(), server_addr);
         let now = SystemTime::now();
@@ -1009,6 +1020,12 @@ mod tests {
             .unwrap();
         server
             .handle(RakServerInput::Datagram(ping(), client, now))
+            .unwrap();
+        let replies = drain(&mut server);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(first_byte(&replies[0]), Some(packet_id::CONNECTION_BANNED));
+        server
+            .handle(RakServerInput::Datagram(online_datagram(), client, now))
             .unwrap();
         assert!(drain(&mut server).is_empty());
 
