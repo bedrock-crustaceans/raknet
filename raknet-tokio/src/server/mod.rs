@@ -6,7 +6,7 @@ use crate::server::error::RakServerError;
 use crate::server::msg::RakServerMsg;
 use crate::server::state::RakServerState;
 use crate::session::RakSession;
-use raknet::prelude::Bytes;
+use raknet::prelude::{Bytes, RakIpRange};
 use raknet::prelude::{
     RakServer as RakServerIntl, RakServerConfig, RakServerInput, RakServerOutput,
     RakSession as RakSessionIntl, RakSessionId, RakSessionInput, RakSessionSnapshot, Sans,
@@ -14,7 +14,7 @@ use raknet::prelude::{
 };
 use state::{Initialized, Running};
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::error::TrySendError;
@@ -70,16 +70,17 @@ impl RakServer {
         }
     }
 
-    /// Bans `ip` for `duration`: its connection attempts and pings get a ban notice, and everything else it sends is dropped. Takes effect once the server is running.
-    pub fn block(&mut self, ip: IpAddr, duration: Duration) {
+    /// Bans `range`, a single address or a [`RakIpRange`], for `duration`: its connection attempts and pings get a ban notice, and everything else it sends is dropped. `Duration::MAX` bans permanently. Takes effect once the server is running.
+    pub fn block(&mut self, range: impl Into<RakIpRange>, duration: Duration) {
         if let RakServerState::Running(Running { msg_tx, .. }) = &mut self.state {
-            let _ = msg_tx.send(RakServerMsg::Block(ip, duration));
+            let _ = msg_tx.send(RakServerMsg::Block(range.into(), duration));
         }
     }
 
-    pub fn unblock(&mut self, ip: IpAddr) {
+    /// Lifts a ban set with [`block`](Self::block) on the same range.
+    pub fn unblock(&mut self, range: impl Into<RakIpRange>) {
         if let RakServerState::Running(Running { msg_tx, .. }) = &mut self.state {
-            let _ = msg_tx.send(RakServerMsg::Unblock(ip));
+            let _ = msg_tx.send(RakServerMsg::Unblock(range.into()));
         }
     }
 

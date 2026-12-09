@@ -26,6 +26,7 @@ use crate::session::input::RakSessionInput;
 use crate::session::output::RakSessionOutput;
 use crate::session::state::RakSessionState;
 use crate::session::{RakSession, RakSessionId};
+use crate::types::ip_range::RakIpRange;
 use crate::types::priority::RakPriority;
 use crate::types::reliability::RakReliability;
 use crate::types::send::RakSendOptions;
@@ -65,8 +66,9 @@ pub struct RakServer {
     offline_per_ip: HashMap<IpAddr, i32>,
 
     online_buckets: HashMap<SocketAddr, TokenBucket>,
-    blocked: HashMap<IpAddr, SystemTime>,
-    blocked_addrs: HashMap<SocketAddr, SystemTime>,
+    blocked: HashMap<IpAddr, Option<SystemTime>>,
+    blocked_ranges: HashMap<RakIpRange, Option<SystemTime>>,
+    blocked_addrs: HashMap<SocketAddr, Option<SystemTime>>,
 
     cookie_key: RandomState,
     cookie_salts: [u64; 2],
@@ -106,11 +108,18 @@ impl Sans for RakServer {
                     _ => self.handle_online_datagram(buf, addr, now)?,
                 }
             }
-            RakServerInput::Block(ip, duration, now) => {
-                self.blocked.insert(ip.to_canonical(), now + duration);
+            RakServerInput::Block(range, duration, now) => {
+                let until = now.checked_add(duration);
+                match range.single() {
+                    Some(ip) => self.blocked.insert(ip, until),
+                    None => self.blocked_ranges.insert(range, until),
+                };
             }
-            RakServerInput::Unblock(ip) => {
-                self.blocked.remove(&ip.to_canonical());
+            RakServerInput::Unblock(range) => {
+                match range.single() {
+                    Some(ip) => self.blocked.remove(&ip),
+                    None => self.blocked_ranges.remove(&range),
+                };
             }
             RakServerInput::SetMaxConnections(n) => {
                 self.config.max_connections = n;
@@ -133,8 +142,9 @@ impl Sans for RakServer {
             }
             RakServerInput::Update(now) => {
                 self.rotate_cookie_salt(now);
-                self.blocked.retain(|_, until| now < *until);
-                self.blocked_addrs.retain(|_, until| now < *until);
+                self.blocked.retain(|_, until| active(*until, now));
+                self.blocked_ranges.retain(|_, until| active(*until, now));
+                self.blocked_addrs.retain(|_, until| active(*until, now));
                 if let Some(rate) = self.config.online_packet_limit {
                     self.online_buckets
                         .retain(|_, bucket| !bucket.is_full(rate, now));
@@ -201,6 +211,7 @@ impl RakServer {
             offline_per_ip: HashMap::new(),
             online_buckets: HashMap::new(),
             blocked: HashMap::new(),
+            blocked_ranges: HashMap::new(),
             blocked_addrs: HashMap::new(),
 
             cookie_key: RandomState::new(),
@@ -307,7 +318,7 @@ impl RakServer {
 
     fn blocked_addr(&mut self, addr: SocketAddr, now: SystemTime) -> bool {
         match self.blocked_addrs.get(&addr) {
-            Some(&until) if now < until => true,
+            Some(&until) if active(until, now) => true,
             Some(_) => {
                 self.blocked_addrs.remove(&addr);
                 false
@@ -316,16 +327,15 @@ impl RakServer {
         }
     }
 
-    fn blocked(&mut self, ip: IpAddr, now: SystemTime) -> bool {
+    fn blocked(&self, ip: IpAddr, now: SystemTime) -> bool {
         let ip = ip.to_canonical();
-        match self.blocked.get(&ip) {
-            Some(&until) if now < until => true,
-            Some(_) => {
-                self.blocked.remove(&ip);
-                false
-            }
-            None => false,
-        }
+        self.blocked
+            .get(&ip)
+            .is_some_and(|&until| active(until, now))
+            || self
+                .blocked_ranges
+                .iter()
+                .any(|(range, &until)| active(until, now) && range.contains(ip))
     }
 
     fn tick_temp_sessions(&mut self, now: SystemTime) -> Result<(), RakServerError> {
@@ -408,7 +418,7 @@ impl RakServer {
         if self.online_rate_limited(addr, now) {
             debug!("blocking {} for exceeding the online packet limit", addr);
             self.blocked_addrs
-                .insert(addr, now + self.config.block_duration);
+                .insert(addr, now.checked_add(self.config.block_duration));
             return Ok(());
         }
 
@@ -734,9 +744,14 @@ fn unspecified_ip_like(addr: SocketAddr) -> IpAddr {
     }
 }
 
+fn active(until: Option<SystemTime>, now: SystemTime) -> bool {
+    until.is_none_or(|until| now < until)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ip_range::RakIpRangeError;
 
     fn drain(server: &mut RakServer) -> Vec<RakServerOutput> {
         let mut out = Vec::new();
@@ -1039,7 +1054,7 @@ mod tests {
 
         server
             .handle(RakServerInput::Block(
-                client.ip(),
+                client.ip().into(),
                 Duration::from_secs(60),
                 now,
             ))
@@ -1055,7 +1070,9 @@ mod tests {
             .unwrap();
         assert!(drain(&mut server).is_empty());
 
-        server.handle(RakServerInput::Unblock(client.ip())).unwrap();
+        server
+            .handle(RakServerInput::Unblock(client.ip().into()))
+            .unwrap();
         server
             .handle(RakServerInput::Datagram(ping(), client, now))
             .unwrap();
@@ -1063,6 +1080,207 @@ mod tests {
             drain(&mut server)
                 .iter()
                 .any(|o| first_byte(o) == Some(packet_id::UNCONNECTED_PONG))
+        );
+    }
+
+    #[test]
+    fn a_ban_too_long_to_represent_lasts_forever() {
+        let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        let client: SocketAddr = "10.0.0.1:1".parse().unwrap();
+        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let now = SystemTime::now();
+        let ping = UnconnectedPing {
+            timestamp: 0,
+            client: 1,
+            open_connections_only: false,
+        }
+        .serialized()
+        .unwrap();
+
+        server
+            .handle(RakServerInput::Block(
+                client.ip().into(),
+                Duration::MAX,
+                now,
+            ))
+            .unwrap();
+        let later = now + Duration::from_secs(100 * 365 * 24 * 3600);
+        server.handle(RakServerInput::Update(later)).unwrap();
+        server
+            .handle(RakServerInput::Datagram(ping, client, later))
+            .unwrap();
+
+        assert_eq!(
+            drain(&mut server).first().and_then(first_byte),
+            Some(packet_id::CONNECTION_BANNED)
+        );
+    }
+
+    #[test]
+    fn a_blocked_range_bans_every_address_in_it() {
+        let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let now = SystemTime::now();
+        let ping = UnconnectedPing {
+            timestamp: 0,
+            client: 1,
+            open_connections_only: false,
+        }
+        .serialized()
+        .unwrap();
+        let reply_to = |server: &mut RakServer, addr: &str| {
+            server
+                .handle(RakServerInput::Datagram(
+                    ping.clone(),
+                    addr.parse().unwrap(),
+                    now,
+                ))
+                .unwrap();
+            drain(server).first().and_then(first_byte)
+        };
+
+        server
+            .handle(RakServerInput::Block(
+                "10.1.0.0/16".parse().unwrap(),
+                Duration::from_secs(60),
+                now,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            reply_to(&mut server, "10.1.2.3:1"),
+            Some(packet_id::CONNECTION_BANNED)
+        );
+        assert_eq!(
+            reply_to(&mut server, "[::ffff:10.1.9.9]:1"),
+            Some(packet_id::CONNECTION_BANNED)
+        );
+        assert_eq!(
+            reply_to(&mut server, "10.2.0.1:1"),
+            Some(packet_id::UNCONNECTED_PONG)
+        );
+
+        server
+            .handle(RakServerInput::Unblock("10.1.0.0/16".parse().unwrap()))
+            .unwrap();
+        assert_eq!(
+            reply_to(&mut server, "10.1.2.3:2"),
+            Some(packet_id::UNCONNECTED_PONG)
+        );
+    }
+
+    #[test]
+    fn ip_ranges_parse_and_match() {
+        let range: RakIpRange = "192.168.77.1/16".parse().unwrap();
+        assert_eq!(range.to_string(), "192.168.0.0/16");
+        assert!(range.contains("192.168.200.4".parse().unwrap()));
+        assert!(!range.contains("192.169.0.1".parse().unwrap()));
+        assert!(!range.contains("::1".parse().unwrap()));
+
+        let everything: RakIpRange = "0.0.0.0/0".parse().unwrap();
+        assert!(everything.contains("8.8.8.8".parse().unwrap()));
+
+        let v6: RakIpRange = "2001:db8::/32".parse().unwrap();
+        assert!(v6.contains("2001:db8:1::5".parse().unwrap()));
+
+        let mapped: RakIpRange = "::ffff:10.0.0.0/104".parse().unwrap();
+        assert_eq!(mapped.to_string(), "10.0.0.0/8");
+
+        assert_eq!(
+            "10.0.0.0/33".parse::<RakIpRange>(),
+            Err(RakIpRangeError::PrefixExceeded(33))
+        );
+        assert_eq!(
+            "nope/8".parse::<RakIpRange>(),
+            Err(RakIpRangeError::InvalidAddress)
+        );
+    }
+
+    #[test]
+    fn ban_patterns_match_like_raknet() {
+        let covers = |pattern: &str, ip: &str| {
+            pattern
+                .parse::<RakIpRange>()
+                .unwrap()
+                .contains(ip.parse().unwrap())
+        };
+
+        assert!(covers("128.0.0.*", "128.0.0.7"));
+        assert!(!covers("128.0.0.*", "128.0.1.7"));
+        assert!(covers("128.*", "128.255.0.1"));
+        assert!(covers("*", "8.8.8.8"));
+        assert!(covers("1.2.*.4", "1.2.9.9"));
+
+        assert!(!covers("1.2.3.1*", "1.2.3.1"));
+        assert!(covers("1.2.3.1*", "1.2.3.15"));
+        assert!(covers("1.2.3.1*", "1.2.3.199"));
+        assert!(!covers("1.2.3.1*", "1.2.3.2"));
+        assert!(covers("1.2*", "1.20.0.1"));
+        assert!(covers("1.2*", "1.2.0.1"));
+
+        assert!(covers("::*", "::1"));
+        assert!(!covers("2001:*", "2001:db8:1234::1"));
+        assert!(covers("128.0.0.*", "::ffff:128.0.0.7"));
+
+        assert_eq!(
+            "10.1.*".parse::<RakIpRange>().unwrap().to_string(),
+            "10.1.*"
+        );
+        assert_eq!(
+            "1234567890123456*".parse::<RakIpRange>(),
+            Err(RakIpRangeError::PatternLengthExceeded(17))
+        );
+        assert_eq!(
+            "evil*".parse::<RakIpRange>(),
+            Err(RakIpRangeError::InvalidAddress)
+        );
+    }
+
+    #[test]
+    fn a_blocked_pattern_bans_matching_addresses() {
+        let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let now = SystemTime::now();
+        let ping = UnconnectedPing {
+            timestamp: 0,
+            client: 1,
+            open_connections_only: false,
+        }
+        .serialized()
+        .unwrap();
+        let reply_to = |server: &mut RakServer, addr: &str| {
+            server
+                .handle(RakServerInput::Datagram(
+                    ping.clone(),
+                    addr.parse().unwrap(),
+                    now,
+                ))
+                .unwrap();
+            drain(server).first().and_then(first_byte)
+        };
+
+        server
+            .handle(RakServerInput::Block(
+                "10.1.*".parse().unwrap(),
+                Duration::from_secs(60),
+                now,
+            ))
+            .unwrap();
+        assert_eq!(
+            reply_to(&mut server, "10.1.2.3:1"),
+            Some(packet_id::CONNECTION_BANNED)
+        );
+        assert_eq!(
+            reply_to(&mut server, "10.2.0.1:1"),
+            Some(packet_id::UNCONNECTED_PONG)
+        );
+
+        server
+            .handle(RakServerInput::Unblock("10.1.*".parse().unwrap()))
+            .unwrap();
+        assert_eq!(
+            reply_to(&mut server, "10.1.2.3:2"),
+            Some(packet_id::UNCONNECTED_PONG)
         );
     }
 

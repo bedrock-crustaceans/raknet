@@ -1,6 +1,7 @@
 use crate::session::RakSessionId;
+use crate::types::RakIpRange;
 use bytes::Bytes;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 
 /// Commands accepted by [`RakServer`](crate::prelude::RakServer).
@@ -15,8 +16,8 @@ pub enum RakServerInput {
     RemoveSession(RakSessionId, SystemTime),
     /// Run timers: cookie rotation, block expiry and pending handshakes.
     Update(SystemTime),
-    /// Ban the IP address for the duration: its connection attempts and pings are answered with a ban notice, and everything else it sends is dropped.
-    Block(IpAddr, Duration, SystemTime),
-    /// Lift a block set with `Block`.
-    Unblock(IpAddr),
+    /// Ban the addresses in the range for the duration: their connection attempts and pings are answered with a ban notice, and everything else they send is dropped. `Duration::MAX` bans permanently.
+    Block(RakIpRange, Duration, SystemTime),
+    /// Lift a block set with `Block` on the same range.
+    Unblock(RakIpRange),
 }

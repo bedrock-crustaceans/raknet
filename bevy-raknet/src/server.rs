@@ -3,7 +3,7 @@ use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use raknet::prelude::{RakServer as RakServerIntl, RakSession as RakSessionIntl, *};
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime};
 use tracing::debug;
 
@@ -124,16 +124,18 @@ impl RakServer {
         let _ = self.intl.handle(RakServerInput::SetMaxConnections(val));
     }
 
-    /// Bans `ip` for `duration`: its connection attempts and pings get a ban notice, and everything else it sends is dropped.
-    pub fn block(&mut self, ip: IpAddr, duration: Duration) {
-        let _ = self
-            .intl
-            .handle(RakServerInput::Block(ip, duration, SystemTime::now()));
+    /// Bans `range`, a single address or a [`RakIpRange`], for `duration`: its connection attempts and pings get a ban notice, and everything else it sends is dropped. `Duration::MAX` bans permanently.
+    pub fn block(&mut self, range: impl Into<RakIpRange>, duration: Duration) {
+        let _ = self.intl.handle(RakServerInput::Block(
+            range.into(),
+            duration,
+            SystemTime::now(),
+        ));
     }
 
-    /// Lifts a block on `ip`.
-    pub fn unblock(&mut self, ip: IpAddr) {
-        let _ = self.intl.handle(RakServerInput::Unblock(ip));
+    /// Lifts a ban set with [`block`](Self::block) on the same range.
+    pub fn unblock(&mut self, range: impl Into<RakIpRange>) {
+        let _ = self.intl.handle(RakServerInput::Unblock(range.into()));
     }
 
     /// Queues a message on session `id`, on ordering channel `0`. Its first byte is its id, and ids `0x00..=0x85`
