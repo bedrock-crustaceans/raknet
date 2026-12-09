@@ -8,7 +8,7 @@ const ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOS
 
 fn main() -> std::io::Result<()> {
     let server = RakServer::new(ADDR, |config| {
-        config.message = Box::new(*b"bevy-raknet echo server");
+        config.message = Bytes::from_static(b"bevy-raknet echo server");
     })?;
     println!("listening on {}", server.local_addr()?);
 

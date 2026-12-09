@@ -24,6 +24,7 @@ use crate::types::send::RakSendOptions;
 use crate::util::constants::{DGRAM_HEADER_SIZE, DGRAM_MTU_OVERHEAD, UDP_HEADER_SIZE};
 use crate::util::socket_addr::get_overhead;
 use crate::util::{flags, packet_id, u24};
+use bytes::Bytes;
 use config::RakSessionConfig;
 use state::RakSessionState;
 use std::cmp::{Reverse, min};
@@ -76,7 +77,7 @@ pub struct RakSession {
     congestion_controller: RakCongestionController,
     bandwidth_limited: bool,
 
-    queue: VecDeque<(Box<[u8]>, SocketAddr)>,
+    queue: VecDeque<(Bytes, SocketAddr)>,
 
     sequences_recv: HashSet<u32>,
     sequences_lost: HashSet<u32>,
@@ -133,7 +134,7 @@ pub struct RakSessionSnapshot {
 
     pub congestion_controller: RakCongestionSnapshot,
 
-    pub queue: Vec<(Box<[u8]>, String)>,
+    pub queue: Vec<(Bytes, String)>,
 
     pub sequences_recv: HashSet<u32>,
     pub sequences_lost: HashSet<u32>,
@@ -486,7 +487,7 @@ impl RakSession {
 
     pub(crate) fn send_unchecked(
         &mut self,
-        buf: Box<[u8]>,
+        buf: Bytes,
         options: RakSendOptions,
         now: SystemTime,
     ) -> Result<(), RakSessionError> {
@@ -498,7 +499,7 @@ impl RakSession {
 
     fn queue_send(
         &mut self,
-        buf: Box<[u8]>,
+        buf: Bytes,
         options: RakSendOptions,
         now: SystemTime,
     ) -> Result<(), RakSessionError> {
@@ -894,7 +895,7 @@ impl RakSession {
                 let start = i * max_size;
                 let end = min(start + max_size, frame.payload.len());
 
-                payloads.push(frame.payload[start..end].into());
+                payloads.push(frame.payload.slice(start..end));
             }
             payloads
         } else {
@@ -1338,7 +1339,7 @@ impl RakSession {
             return Ok(());
         };
 
-        whole.payload = payload.into_boxed_slice();
+        whole.payload = payload.into();
         whole.split_size = 0;
         whole.split_id = 0;
         whole.split_index = 0;
@@ -1372,7 +1373,7 @@ impl RakSession {
             .then_some("split count changed mid-split")
     }
 
-    fn handle_packet(&mut self, buf: Box<[u8]>, now: SystemTime) -> Result<(), RakSessionError> {
+    fn handle_packet(&mut self, buf: Bytes, now: SystemTime) -> Result<(), RakSessionError> {
         let Some(&b) = buf.first() else {
             return Ok(());
         };
@@ -1488,7 +1489,7 @@ mod tests {
         );
         let send = |session: &mut RakSession, buf: &[u8]| {
             session.handle(RakSessionInput::Send(
-                buf.into(),
+                Bytes::copy_from_slice(buf),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 SystemTime::now(),
             ))
@@ -1520,7 +1521,7 @@ mod tests {
         );
         let send = |session: &mut RakSession, buf: &[u8]| {
             session.handle(RakSessionInput::SendUnchecked(
-                buf.into(),
+                Bytes::copy_from_slice(buf),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 SystemTime::now(),
             ))
@@ -1547,7 +1548,7 @@ mod tests {
         let now = SystemTime::now();
         session
             .handle(RakSessionInput::Send(
-                Box::from(*b"\xFEhello"),
+                Bytes::from_static(b"\xFEhello"),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             ))
@@ -1572,7 +1573,7 @@ mod tests {
 
         resumed
             .handle(RakSessionInput::Send(
-                Box::from(*b"\xFEworld"),
+                Bytes::from_static(b"\xFEworld"),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             ))
@@ -1611,7 +1612,7 @@ mod tests {
             |_| {},
         );
 
-        let mut frame = Frame::new(RakReliability::ReliableOrdered, Box::new([]));
+        let mut frame = Frame::new(RakReliability::ReliableOrdered, Bytes::copy_from_slice(&[]));
         frame.order_channel = u8::MAX;
 
         session.handle_frame(frame, SystemTime::now()).unwrap();
@@ -1656,7 +1657,10 @@ mod tests {
             |conf| conf.ordering_channels = 4,
         );
 
-        let mut frame = Frame::new(RakReliability::ReliableOrdered, Box::new([1]));
+        let mut frame = Frame::new(
+            RakReliability::ReliableOrdered,
+            Bytes::copy_from_slice(&[1]),
+        );
         frame.order_channel = 4;
 
         session.handle_frame(frame, SystemTime::now()).unwrap();
@@ -1675,7 +1679,7 @@ mod tests {
         );
         let send = |session: &mut RakSession, channel: u8| {
             session.handle(RakSessionInput::Send(
-                Box::new([0xFE]),
+                Bytes::copy_from_slice(&[0xFE]),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal)
                     .channel(channel),
                 SystemTime::now(),
@@ -1708,14 +1712,14 @@ mod tests {
         let now = SystemTime::now();
         session
             .send_frame(
-                Frame::new(RakReliability::Unreliable, Box::new([1])),
+                Frame::new(RakReliability::Unreliable, Bytes::copy_from_slice(&[1])),
                 RakPriority::Low,
                 now,
             )
             .unwrap();
         session
             .send_frame(
-                Frame::new(RakReliability::Unreliable, Box::new([2])),
+                Frame::new(RakReliability::Unreliable, Bytes::copy_from_slice(&[2])),
                 RakPriority::High,
                 now,
             )
@@ -1757,7 +1761,7 @@ mod tests {
             |_| {},
         );
 
-        let mut frame = Frame::new(RakReliability::Reliable, Box::new([1, 2, 3]));
+        let mut frame = Frame::new(RakReliability::Reliable, Bytes::copy_from_slice(&[1, 2, 3]));
         frame.split_size = 2;
         frame.split_index = 5;
         frame.split_id = 1;
@@ -1777,7 +1781,7 @@ mod tests {
             |conf| conf.max_queued_bytes = 4,
         );
 
-        let mut frame = Frame::new(RakReliability::Reliable, vec![0u8; 8].into_boxed_slice());
+        let mut frame = Frame::new(RakReliability::Reliable, vec![0u8; 8].into());
         frame.split_size = 2;
         frame.split_index = 0;
         frame.split_id = 1;
@@ -1827,7 +1831,7 @@ mod tests {
     }
 
     fn deliver(from: &mut RakSession, to: &mut RakSession, now: SystemTime) {
-        let datagrams: Vec<Box<[u8]>> = std::iter::from_fn(|| from.poll())
+        let datagrams: Vec<Bytes> = std::iter::from_fn(|| from.poll())
             .filter_map(|out| match out {
                 RakSessionOutput::Datagram(buf, _) => Some(buf),
                 _ => None,
@@ -1838,7 +1842,7 @@ mod tests {
         }
     }
 
-    fn packets(session: &mut RakSession) -> Vec<Box<[u8]>> {
+    fn packets(session: &mut RakSession) -> Vec<Bytes> {
         std::iter::from_fn(|| session.poll())
             .filter_map(|out| match out {
                 RakSessionOutput::Packet(buf) => Some(buf),
@@ -1856,7 +1860,7 @@ mod tests {
     fn unreliable(byte: u8) -> Vec<Frame> {
         vec![Frame::new(
             RakReliability::Unreliable,
-            Box::new([0xFE, byte]),
+            Bytes::copy_from_slice(&[0xFE, byte]),
         )]
     }
 
@@ -1942,7 +1946,7 @@ mod tests {
         let now = SystemTime::now();
 
         for (sequence, index) in [(0, 5), (1, 7)] {
-            let mut frame = Frame::new(RakReliability::Reliable, Box::new([0xFE]));
+            let mut frame = Frame::new(RakReliability::Reliable, Bytes::copy_from_slice(&[0xFE]));
             frame.reliable_index = index;
             session
                 .handle(datagram_at(sequence, vec![frame], now))
@@ -1955,7 +1959,7 @@ mod tests {
 
     #[test]
     fn the_send_gate_follows_the_window_it_is_given() {
-        let mut frame = Frame::new(RakReliability::Reliable, Box::new([0xFE]));
+        let mut frame = Frame::new(RakReliability::Reliable, Bytes::copy_from_slice(&[0xFE]));
         frame.reliable_index = RELIABLE_WINDOW as u32;
 
         assert!(!within_reliable_window(&frame, Some(0), RELIABLE_WINDOW));
@@ -1967,7 +1971,7 @@ mod tests {
         let mut session = session(0, 1);
         let now = SystemTime::now();
         let reliable = |index: u32| {
-            let mut frame = Frame::new(RakReliability::Reliable, Box::new([0xFE]));
+            let mut frame = Frame::new(RakReliability::Reliable, Bytes::copy_from_slice(&[0xFE]));
             frame.reliable_index = index;
             frame
         };
@@ -2007,7 +2011,10 @@ mod tests {
     }
 
     fn sequenced(sequence_index: u32, payload: &[u8]) -> Frame {
-        let mut frame = Frame::new(RakReliability::UnreliableSequenced, payload.into());
+        let mut frame = Frame::new(
+            RakReliability::UnreliableSequenced,
+            Bytes::copy_from_slice(payload),
+        );
         frame.sequence_index = sequence_index;
         frame
     }
@@ -2024,13 +2031,16 @@ mod tests {
         let delivered = packets(&mut session);
         assert_eq!(
             delivered,
-            vec![Box::<[u8]>::from([0xFE, 1]), Box::<[u8]>::from([0xFE, 3])],
+            vec![
+                Bytes::copy_from_slice(&[0xFE, 1]),
+                Bytes::copy_from_slice(&[0xFE, 3])
+            ],
             "a sequenced frame older than the last delivered one must be dropped"
         );
     }
 
     fn fragment(split_id: u16, split_size: u32, split_index: u32, payload: &[u8]) -> Frame {
-        let mut frame = Frame::new(RakReliability::Reliable, payload.into());
+        let mut frame = Frame::new(RakReliability::Reliable, Bytes::copy_from_slice(payload));
         frame.reliable_index = split_id as u32 * 2 + split_index;
         frame.split_id = split_id;
         frame.split_size = split_size;
@@ -2140,7 +2150,10 @@ mod tests {
             .handle_frame(fragment(2, 2, 0, &[0xFE, 4, 5, 6]), now)
             .unwrap();
 
-        assert_eq!(packets(&mut session), vec![Box::from([0xFE, 1, 2, 3])]);
+        assert_eq!(
+            packets(&mut session),
+            vec![Bytes::copy_from_slice(&[0xFE, 1, 2, 3])]
+        );
         assert_eq!(session.inbound_spl_queue[&2].len(), 1);
     }
 
@@ -2162,7 +2175,7 @@ mod tests {
         for i in 0..4u8 {
             sender
                 .handle(RakSessionInput::Send(
-                    Box::new([0xFE, i]),
+                    Bytes::copy_from_slice(&[0xFE, i]),
                     RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                     now,
                 ))
@@ -2171,7 +2184,9 @@ mod tests {
         }
 
         let received = packets(&mut receiver);
-        let expected: Vec<Box<[u8]>> = (0..4u8).map(|i| Box::from([0xFE, i])).collect();
+        let expected: Vec<Bytes> = (0..4u8)
+            .map(|i| Bytes::copy_from_slice(&[0xFE, i]))
+            .collect();
         assert_eq!(
             received, expected,
             "every packet across the wrap must arrive in order"
@@ -2183,7 +2198,7 @@ mod tests {
         assert_eq!(receiver.inbound_rel_base, 2);
     }
 
-    fn outbound_acks(session: &mut RakSession) -> Vec<Box<[u8]>> {
+    fn outbound_acks(session: &mut RakSession) -> Vec<Bytes> {
         std::iter::from_fn(|| session.poll())
             .filter_map(|out| match out {
                 RakSessionOutput::Datagram(buf, _) if buf[0] & (flags::ACK | flags::NACK) != 0 => {
@@ -2251,7 +2266,10 @@ mod tests {
     }
 
     fn ordered_payload(order_index: u32, payload: &[u8]) -> Frame {
-        let mut frame = Frame::new(RakReliability::ReliableOrdered, payload.into());
+        let mut frame = Frame::new(
+            RakReliability::ReliableOrdered,
+            Bytes::copy_from_slice(payload),
+        );
         frame.order_index = order_index;
         frame.reliable_index = order_index;
         frame
@@ -2318,7 +2336,10 @@ mod tests {
         assert!(session.sequences_recv.contains(&1));
         assert_eq!(
             packets(&mut session),
-            vec![Box::from([0xFE]), Box::from([0xFE, 1, 2, 3, 4])]
+            vec![
+                Bytes::copy_from_slice(&[0xFE]),
+                Bytes::copy_from_slice(&[0xFE, 1, 2, 3, 4])
+            ]
         );
     }
 
@@ -2335,7 +2356,7 @@ mod tests {
         };
 
         session.handle(datagram_at(0, datagram(), now)).unwrap();
-        assert_eq!(packets(&mut session), vec![Box::from([0xFE])]);
+        assert_eq!(packets(&mut session), vec![Bytes::copy_from_slice(&[0xFE])]);
         assert_deferred(&session, 0);
 
         session.config.max_queued_bytes = crate::util::constants::MAX_QUEUED_BYTES;
@@ -2346,7 +2367,10 @@ mod tests {
 
         assert_eq!(
             packets(&mut session),
-            vec![Box::from([0xFE, 1]), Box::from([0xFE, 2, 2, 2, 2])]
+            vec![
+                Bytes::copy_from_slice(&[0xFE, 1]),
+                Bytes::copy_from_slice(&[0xFE, 2, 2, 2, 2])
+            ]
         );
         assert!(session.sequences_recv.contains(&1));
     }
@@ -2600,7 +2624,7 @@ mod tests {
                 for priority in [RakPriority::Immediate, RakPriority::Normal] {
                     session
                         .handle(RakSessionInput::Send(
-                            vec![0xFE; 64 * 1024].into_boxed_slice(),
+                            vec![0xFE; 64 * 1024].into(),
                             RakSendOptions::new(reliability, priority),
                             now,
                         ))
@@ -2626,7 +2650,7 @@ mod tests {
         std::iter::from_fn(|| session.poll()).collect()
     }
 
-    fn datagrams_of(outputs: &[RakSessionOutput]) -> Vec<Box<[u8]>> {
+    fn datagrams_of(outputs: &[RakSessionOutput]) -> Vec<Bytes> {
         outputs
             .iter()
             .filter_map(|out| match out {
@@ -2636,7 +2660,7 @@ mod tests {
             .collect()
     }
 
-    fn payloads_of(outputs: &[RakSessionOutput]) -> Vec<Box<[u8]>> {
+    fn payloads_of(outputs: &[RakSessionOutput]) -> Vec<Bytes> {
         datagrams_of(outputs)
             .iter()
             .filter(|buf| buf[0] & flags::VALID != 0 && buf[0] & (flags::ACK | flags::NACK) == 0)
@@ -2661,7 +2685,7 @@ mod tests {
         let mut a = session(1, 1);
         let mut b = session(2, 2);
         let t0 = SystemTime::now();
-        let payload: Box<[u8]> = vec![0xFE, 1, 2, 3].into();
+        let payload: Bytes = vec![0xFE, 1, 2, 3].into();
 
         a.handle(RakSessionInput::Send(
             payload.clone(),
@@ -2730,7 +2754,7 @@ mod tests {
     fn close_resends_unacknowledged_data() {
         let mut a = session(1, 1);
         let t0 = SystemTime::now();
-        let payload: Box<[u8]> = vec![0xFE, 9, 9].into();
+        let payload: Bytes = vec![0xFE, 9, 9].into();
 
         a.handle(RakSessionInput::Send(
             payload.clone(),
@@ -2755,7 +2779,7 @@ mod tests {
 
         for _ in 0..100 {
             let send = RakSessionInput::Send(
-                vec![0xFE; 1024].into_boxed_slice(),
+                vec![0xFE; 1024].into(),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
                 now,
             );
@@ -2779,7 +2803,7 @@ mod tests {
 
         for _ in 0..(RELIABLE_WINDOW as usize + 2000) {
             let send = RakSessionInput::Send(
-                vec![0xFE].into_boxed_slice(),
+                vec![0xFE].into(),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             );
@@ -2807,7 +2831,7 @@ mod tests {
             let now = SystemTime::now();
             for _ in 0..3000 {
                 a.handle(RakSessionInput::Send(
-                    Box::new([0xfe]),
+                    Bytes::copy_from_slice(&[0xfe]),
                     RakSendOptions::new(RakReliability::Reliable, RakPriority::Normal),
                     now,
                 ))
@@ -2831,7 +2855,7 @@ mod tests {
                 let mut message = vec![0xfe];
                 message.extend_from_slice(&(index as u32).to_le_bytes());
                 a.handle(RakSessionInput::Send(
-                    message.into_boxed_slice(),
+                    message.into(),
                     RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
                     now,
                 ))
@@ -2887,7 +2911,7 @@ mod tests {
 
     fn send(session: &mut RakSession, len: usize, now: SystemTime) -> Result<(), RakSessionError> {
         session.handle(RakSessionInput::Send(
-            vec![0xFE; len].into_boxed_slice(),
+            vec![0xFE; len].into(),
             RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
             now,
         ))
@@ -2995,7 +3019,7 @@ mod tests {
         assert_eq!(a.rtt(), Duration::ZERO);
     }
 
-    fn frames_of(datagrams: &[Box<[u8]>]) -> Vec<Frame> {
+    fn frames_of(datagrams: &[Bytes]) -> Vec<Frame> {
         datagrams
             .iter()
             .filter(|buf| buf[0] & flags::VALID != 0 && buf[0] & (flags::ACK | flags::NACK) == 0)
@@ -3015,7 +3039,7 @@ mod tests {
 
         for _ in 0..6000 {
             a.handle(RakSessionInput::Send(
-                Box::new([0xFE]),
+                Bytes::copy_from_slice(&[0xFE]),
                 RakSendOptions::new(RakReliability::Reliable, RakPriority::Normal),
                 now,
             ))
@@ -3058,7 +3082,7 @@ mod tests {
         let now = SystemTime::now();
 
         a.handle(RakSessionInput::Send(
-            vec![0xFE; 1024].into_boxed_slice(),
+            vec![0xFE; 1024].into(),
             RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
             now,
         ))

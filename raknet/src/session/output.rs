@@ -1,4 +1,5 @@
 use crate::session::RakSessionId;
+use bytes::Bytes;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -6,9 +7,9 @@ use std::time::Duration;
 /// Events produced by [`RakSession`](crate::prelude::RakSession), drained with `poll()`.
 pub enum RakSessionOutput {
     /// A complete message received from the peer, after reassembly and ordering.
-    Packet(Box<[u8]>),
+    Packet(Bytes),
     /// A datagram the caller must send to this address.
-    Datagram(Box<[u8]>, SocketAddr),
+    Datagram(Bytes, SocketAddr),
     /// The session has closed; further input returns `Closed`.
     Disconnected(RakSessionId, RakDisconnectReason),
     /// How long the caller may wait before sending the next `Update`.

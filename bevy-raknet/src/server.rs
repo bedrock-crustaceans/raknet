@@ -68,7 +68,7 @@ pub struct RakServer {
     intl: RakServerIntl,
     socket: UdpSocket,
     sessions: HashMap<RakSessionId, RakSessionIntl>,
-    received: VecDeque<(RakSessionId, Box<[u8]>)>,
+    received: VecDeque<(RakSessionId, Bytes)>,
     queued: HashMap<RakSessionId, usize>,
     events: VecDeque<RakServerEvent>,
     wakes: HashMap<RakSessionId, SystemTime>,
@@ -107,7 +107,7 @@ impl RakServer {
     /// Sets the message returned to unconnected pings.
     pub fn set_message<T>(&mut self, val: T)
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let _ = self.intl.handle(RakServerInput::SetMessage(val.into()));
     }
@@ -139,7 +139,7 @@ impl RakServer {
         priority: RakPriority,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         self.send_with(id, buf, RakSendOptions::new(reliability, priority))
     }
@@ -152,7 +152,7 @@ impl RakServer {
         options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let now = SystemTime::now();
         self.send_input(id, RakSessionInput::Send(buf.into(), options, now), now)
@@ -168,7 +168,7 @@ impl RakServer {
         options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let now = SystemTime::now();
         self.send_input(
@@ -196,7 +196,7 @@ impl RakServer {
     /// Queues a message on every session, ignoring sessions that refuse it.
     pub fn broadcast<T>(&mut self, buf: T, reliability: RakReliability, priority: RakPriority)
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         self.broadcast_with(buf, RakSendOptions::new(reliability, priority));
     }
@@ -204,9 +204,9 @@ impl RakServer {
     /// Like [`broadcast`](Self::broadcast), with explicit [`RakSendOptions`].
     pub fn broadcast_with<T>(&mut self, buf: T, options: RakSendOptions)
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
-        let buf: Box<[u8]> = buf.into();
+        let buf: Bytes = buf.into();
         let now = SystemTime::now();
 
         for id in self.session_ids() {
@@ -221,7 +221,7 @@ impl RakServer {
     ///
     /// Up to 4096 messages are held per session. A session whose messages are not read is
     /// closed.
-    pub fn recv(&mut self) -> Option<(RakSessionId, Box<[u8]>)> {
+    pub fn recv(&mut self) -> Option<(RakSessionId, Bytes)> {
         let (id, buf) = self.received.pop_front()?;
         if let Some(count) = self.queued.get_mut(&id) {
             *count -= 1;
@@ -295,7 +295,8 @@ impl RakServer {
             let Some((len, addr)) = socket::recv(&self.socket, &mut self.buffer) else {
                 break;
             };
-            let input = RakServerInput::Datagram(self.buffer[..len].into(), addr, now);
+            let input =
+                RakServerInput::Datagram(Bytes::copy_from_slice(&self.buffer[..len]), addr, now);
             if let Err(e) = self.intl.handle(input) {
                 debug!("server failed to handle a datagram from {addr}: {e}");
             }

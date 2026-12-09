@@ -3,12 +3,13 @@ use crate::protocol::error::RakCodecError;
 use crate::types::reliability::RakReliability;
 use crate::util::flags::SPLIT;
 use byteorder::{BigEndian, LittleEndian, ReadBytesExt, WriteBytesExt};
+use bytes::Bytes;
 use std::io::{Read, Write};
 
 #[derive(Clone, Debug, PartialEq, Eq, facet::Facet)]
 pub struct Frame {
     pub reliability: RakReliability,
-    pub payload: Box<[u8]>,
+    pub payload: Bytes,
     pub reliable_index: u32,
     pub sequence_index: u32,
     pub order_index: u32,
@@ -19,7 +20,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn new(reliability: RakReliability, payload: Box<[u8]>) -> Self {
+    pub fn new(reliability: RakReliability, payload: Bytes) -> Self {
         Self {
             reliability,
             payload,
@@ -105,12 +106,12 @@ impl RakCodec for Frame {
             split_index = reader.read_u32::<BigEndian>()?;
         };
 
-        let mut payload = vec![0; length].into_boxed_slice();
+        let mut payload = vec![0; length];
         reader.read_exact(&mut payload)?;
 
         Ok(Self {
             reliability,
-            payload,
+            payload: payload.into(),
             reliable_index,
             sequence_index,
             order_index,

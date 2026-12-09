@@ -125,7 +125,7 @@ fn connects_and_echoes() {
         .world_mut()
         .resource_mut::<RakClient>()
         .send(
-            [MESSAGE, b'h', b'i'],
+            vec![MESSAGE, b'h', b'i'],
             RakReliability::ReliableOrdered,
             RakPriority::Immediate,
         )
@@ -145,7 +145,7 @@ fn connects_and_echoes() {
 fn ordered_packets_arrive_in_order() {
     let (mut server, mut client) = connect();
 
-    let sent: Vec<Box<[u8]>> = (0u32..64)
+    let sent: Vec<Bytes> = (0u32..64)
         .map(|i| [&[MESSAGE], &i.to_be_bytes()[..]].concat().into())
         .collect();
     for packet in &sent {
@@ -278,7 +278,7 @@ fn reserved_ids_are_refused() {
     let (_server, mut client) = connect();
 
     let result = client.world_mut().resource_mut::<RakClient>().send(
-        [0x15],
+        vec![0x15],
         RakReliability::ReliableOrdered,
         RakPriority::Immediate,
     );
@@ -314,7 +314,7 @@ fn a_session_whose_messages_are_not_read_is_closed() {
         while sent < 5000
             && rak
                 .send(
-                    [MESSAGE],
+                    vec![MESSAGE],
                     RakReliability::ReliableOrdered,
                     RakPriority::Immediate,
                 )

@@ -3,13 +3,14 @@ use crate::protocol::error::RakCodecError;
 use crate::util::constants::MAGIC;
 use crate::util::packet_id::UNCONNECTED_PONG;
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
+use bytes::Bytes;
 use std::io::{Read, Write};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnconnectedPong {
     pub timestamp: u64,
     pub guid: u64,
-    pub message: Box<[u8]>,
+    pub message: Bytes,
 }
 
 impl RakCodec for UnconnectedPong {
@@ -40,13 +41,13 @@ impl RakCodec for UnconnectedPong {
         }
 
         let message_len = reader.read_u16::<BigEndian>()?;
-        let mut message = vec![0u8; message_len as usize].into_boxed_slice();
+        let mut message = vec![0u8; message_len as usize];
         reader.read_exact(&mut message)?;
 
         Ok(Self {
             timestamp,
             guid,
-            message,
+            message: message.into(),
         })
     }
 

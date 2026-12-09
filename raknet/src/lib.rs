@@ -8,6 +8,8 @@ mod session;
 mod types;
 mod util;
 
+pub use bytes;
+
 pub mod prelude {
     pub use crate::client::{
         RakClient, config::RakClientConfig, error::RakClientError, input::RakClientInput,
@@ -28,4 +30,5 @@ pub mod prelude {
     };
     pub use crate::types::*;
     pub use crate::util::constants;
+    pub use bytes::Bytes;
 }

@@ -29,6 +29,7 @@ use crate::types::reliability::RakReliability;
 use crate::types::send::RakSendOptions;
 use crate::util::socket_addr::get_overhead;
 use crate::util::{constants, flags, packet_id};
+use bytes::Bytes;
 use config::RakServerConfig;
 use output::RakServerOutput;
 use rand::random;
@@ -386,7 +387,7 @@ impl RakServer {
 
     fn handle_online_datagram(
         &mut self,
-        buf: Box<[u8]>,
+        buf: Bytes,
         addr: SocketAddr,
         now: SystemTime,
     ) -> Result<(), RakServerError> {
@@ -716,7 +717,7 @@ mod tests {
         }
     }
 
-    fn request_1(protocol: u8) -> Box<[u8]> {
+    fn request_1(protocol: u8) -> Bytes {
         let req = OpenConnectionRequest1 { protocol, mtu: 100 };
         req.serialized().unwrap()
     }
@@ -734,7 +735,7 @@ mod tests {
         })
     }
 
-    fn request_2(server_addr: SocketAddr, client: u64, cookie: Option<i32>) -> Box<[u8]> {
+    fn request_2(server_addr: SocketAddr, client: u64, cookie: Option<i32>) -> Bytes {
         let req = OpenConnectionRequest2 {
             cookie,
             addr: server_addr,
@@ -847,8 +848,8 @@ mod tests {
         assert!(session.is_some());
     }
 
-    fn online_datagram() -> Box<[u8]> {
-        Box::new([flags::VALID, 0, 0, 0])
+    fn online_datagram() -> Bytes {
+        Bytes::copy_from_slice(&[flags::VALID, 0, 0, 0])
     }
 
     fn session_datagrams(server: &mut RakServer) -> usize {
@@ -996,7 +997,7 @@ mod tests {
             }
             .serialize(&mut buf)
             .unwrap();
-            buf.into_boxed_slice()
+            buf.into()
         };
 
         server
@@ -1058,7 +1059,10 @@ mod tests {
         open_pending(&mut server, server_addr, client_addr);
         drain(&mut server);
 
-        let frame = Frame::new(RakReliability::Reliable, Box::new([packet_id::DISCONNECT]));
+        let frame = Frame::new(
+            RakReliability::Reliable,
+            Bytes::copy_from_slice(&[packet_id::DISCONNECT]),
+        );
         let set = FrameSet::new(0, vec![frame], false, true, false);
 
         server
@@ -1390,7 +1394,7 @@ mod tests {
         let now = SystemTime::now();
         session
             .handle(RakSessionInput::Send(
-                b"\xFEhello".to_vec().into_boxed_slice(),
+                b"\xFEhello".to_vec().into(),
                 RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             ))
@@ -1434,7 +1438,7 @@ mod tests {
 
         server_b
             .handle(RakServerInput::Datagram(
-                b"\xffnoise".to_vec().into_boxed_slice(),
+                b"\xffnoise".to_vec().into(),
                 peer_addr,
                 now,
             ))

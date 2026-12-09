@@ -1,4 +1,5 @@
 use crate::util::constants;
+use bytes::Bytes;
 use rand::random;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ pub struct RakServerConfig {
     pub max_connections_per_ip: Option<usize>,
 
     /// Payload returned to unconnected pings. Default empty. Changeable at runtime with `RakServerInput::SetMessage`.
-    pub message: Box<[u8]>,
+    pub message: Bytes,
 
     /// Smallest MTU in bytes a connection request may carry; smaller ones are refused. Default `400`.
     pub min_mtu_size: u16,
@@ -53,7 +54,7 @@ impl Default for RakServerConfig {
             max_connections: 10,
             max_connections_per_ip: None,
 
-            message: Box::new([]),
+            message: Bytes::new(),
 
             min_mtu_size: constants::MIN_MTU_SIZE,
             max_mtu_size: constants::MAX_MTU_SIZE,

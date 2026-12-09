@@ -4,6 +4,7 @@ pub mod state;
 use crate::client::msg::RakClientMsg;
 use crate::client::state::RakClientState;
 use crate::prelude::{RakServerError, RakSession};
+use raknet::prelude::Bytes;
 use raknet::prelude::{
     RakClient as RakClientIntl, RakClientConfig, RakClientError, RakClientInput, RakClientOutput,
     RakSession as RakSessionIntl, RakSessionId, RakSessionInput, RakSessionSnapshot, Sans,
@@ -33,21 +34,17 @@ impl ClientSockets {
         Ok(Self { v4, v6 })
     }
 
-    async fn recv(
-        &self,
-        buf4: &mut [u8],
-        buf6: &mut [u8],
-    ) -> std::io::Result<(Box<[u8]>, SocketAddr)> {
+    async fn recv(&self, buf4: &mut [u8], buf6: &mut [u8]) -> std::io::Result<(Bytes, SocketAddr)> {
         tokio::select! {
             received = self.v4.recv_from(buf4) => {
-                received.map(|(len, addr)| (buf4[..len].into(), addr))
+                received.map(|(len, addr)| (Bytes::copy_from_slice(&buf4[..len]), addr))
             }
             received = async {
                 match &self.v6 {
                     Some(socket) => socket.recv_from(buf6).await,
                     None => std::future::pending().await,
                 }
-            } => received.map(|(len, addr)| (buf6[..len].into(), addr)),
+            } => received.map(|(len, addr)| (Bytes::copy_from_slice(&buf6[..len]), addr)),
         }
     }
 
@@ -64,7 +61,7 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 struct PendingPing {
     sent_ms: u64,
     sent: SystemTime,
-    sender: oneshot::Sender<(Box<[u8]>, Duration)>,
+    sender: oneshot::Sender<(Bytes, Duration)>,
 }
 
 fn millis_since_epoch(time: SystemTime) -> u64 {
@@ -131,7 +128,7 @@ impl RakClient {
                 let mut buf6 = vec![0u8; config.max_mtu_size as usize];
                 let mut client = RakClientIntl::new(config);
 
-                let (dgram_tx, mut dgram_rx) = unbounded_channel::<(Box<[u8]>, SocketAddr)>();
+                let (dgram_tx, mut dgram_rx) = unbounded_channel::<(Bytes, SocketAddr)>();
                 let (disconnect_tx, mut disconnect_rx) = unbounded_channel::<RakSessionId>();
 
                 let timer = sleep(Duration::ZERO);
@@ -310,7 +307,7 @@ impl RakClient {
         let _ = handle.await;
     }
 
-    pub async fn ping(&self, addr: SocketAddr) -> Result<(Box<[u8]>, Duration), RakClientError> {
+    pub async fn ping(&self, addr: SocketAddr) -> Result<(Bytes, Duration), RakClientError> {
         let RakClientState::Running { msg_tx, .. } = &self.state else {
             return Err(RakClientError::Closed);
         };

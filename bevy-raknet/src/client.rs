@@ -1,6 +1,7 @@
 use crate::socket::{self, MAX_DATAGRAMS_PER_TICK, MAX_QUEUED_PACKETS};
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
+use raknet::prelude::Bytes;
 use raknet::prelude::{RakClient as RakClientIntl, RakSession as RakSessionIntl, *};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -68,8 +69,8 @@ pub struct RakClient {
     v4: Option<UdpSocket>,
     v6: Option<UdpSocket>,
     session: Option<RakSessionIntl>,
-    received: VecDeque<Box<[u8]>>,
-    pongs: VecDeque<(SocketAddr, Box<[u8]>, SystemTime)>,
+    received: VecDeque<Bytes>,
+    pongs: VecDeque<(SocketAddr, Bytes, SystemTime)>,
     last_ping: Option<SystemTime>,
     events: VecDeque<RakClientEvent>,
     intl_wake: Option<SystemTime>,
@@ -196,7 +197,7 @@ impl RakClient {
         priority: RakPriority,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         self.send_with(buf, RakSendOptions::new(reliability, priority))
     }
@@ -204,7 +205,7 @@ impl RakClient {
     /// Like [`send`](Self::send), with explicit [`RakSendOptions`] such as an ordering channel.
     pub fn send_with<T>(&mut self, buf: T, options: RakSendOptions) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let input = RakSessionInput::Send(buf.into(), options, SystemTime::now());
         self.send_input(input)
@@ -219,7 +220,7 @@ impl RakClient {
         options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let input = RakSessionInput::SendUnchecked(buf.into(), options, SystemTime::now());
         self.send_input(input)
@@ -238,13 +239,13 @@ impl RakClient {
     /// Takes the next received message.
     ///
     /// Up to 4096 messages are held. A session whose messages are not read is closed.
-    pub fn recv(&mut self) -> Option<Box<[u8]>> {
+    pub fn recv(&mut self) -> Option<Bytes> {
         self.received.pop_front()
     }
 
     /// Takes the next ping reply: the server's address, its advertised message, and its
     /// timestamp.
-    pub fn recv_pong(&mut self) -> Option<(SocketAddr, Box<[u8]>, SystemTime)> {
+    pub fn recv_pong(&mut self) -> Option<(SocketAddr, Bytes, SystemTime)> {
         self.pongs.pop_front()
     }
 
@@ -290,7 +291,7 @@ impl RakClient {
                 let Some((len, addr)) = socket::recv(socket, &mut self.buffer) else {
                     break;
                 };
-                let buf = self.buffer[..len].into();
+                let buf = Bytes::copy_from_slice(&self.buffer[..len]);
                 self.handle_intl(RakClientInput::Datagram(buf, addr, now));
             }
         }

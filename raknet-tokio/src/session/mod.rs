@@ -1,6 +1,7 @@
 pub mod command;
 
 use crate::session::command::RakSessionMsg;
+use raknet::prelude::Bytes;
 use raknet::prelude::{RakSession as RakSessionIntl, *};
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
@@ -14,7 +15,7 @@ const SESSION_QUEUE_CAPACITY: usize = 4096;
 
 pub struct RakSession {
     pub(crate) msg_tx: UnboundedSender<RakSessionMsg>,
-    pub(crate) buf_rx: Receiver<Box<[u8]>>,
+    pub(crate) buf_rx: Receiver<Bytes>,
     pub(crate) addr: SocketAddr,
     pub(crate) max_message_len: usize,
 }
@@ -22,7 +23,7 @@ pub struct RakSession {
 impl RakSession {
     pub(crate) fn spawn(
         session: RakSessionIntl,
-        datagram_tx: UnboundedSender<(Box<[u8]>, SocketAddr)>,
+        datagram_tx: UnboundedSender<(Bytes, SocketAddr)>,
         disconnect_tx: UnboundedSender<RakSessionId>,
     ) -> (Self, Sender<RakSessionInput>) {
         let (msg_tx, msg_rx) = unbounded_channel();
@@ -144,7 +145,7 @@ impl RakSession {
 
     pub async fn recv<T>(&mut self) -> Result<T, RakSessionError>
     where
-        Box<[u8]>: Into<T>,
+        Bytes: Into<T>,
     {
         self.buf_rx
             .recv()
@@ -162,7 +163,7 @@ impl RakSession {
         priority: RakPriority,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         self.send_with(buf, RakSendOptions::new(reliability, priority))
             .await
@@ -171,7 +172,7 @@ impl RakSession {
     /// Queues a message with explicit [`RakSendOptions`], such as an ordering channel.
     pub async fn send_with<T>(&self, buf: T, options: RakSendOptions) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let (tx, rx) = oneshot::channel();
 
@@ -190,7 +191,7 @@ impl RakSession {
         options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let (tx, rx) = oneshot::channel();
 
@@ -299,7 +300,7 @@ mod tests {
         let now = SystemTime::now();
         for _ in 0..SESSION_QUEUE_CAPACITY + 64 {
             peer.handle(RakSessionInput::Send(
-                Box::new([0xFE, 1]),
+                Bytes::from_static(&[0xFE, 1]),
                 RakSendOptions::new(RakReliability::Unreliable, RakPriority::Immediate),
                 now,
             ))

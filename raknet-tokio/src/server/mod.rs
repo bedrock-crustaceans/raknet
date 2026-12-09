@@ -6,6 +6,7 @@ use crate::server::error::RakServerError;
 use crate::server::msg::RakServerMsg;
 use crate::server::state::RakServerState;
 use crate::session::RakSession;
+use raknet::prelude::Bytes;
 use raknet::prelude::{
     RakServer as RakServerIntl, RakServerConfig, RakServerInput, RakServerOutput,
     RakSession as RakSessionIntl, RakSessionId, RakSessionInput, RakSessionSnapshot, Sans,
@@ -40,7 +41,7 @@ impl RakServer {
 
     pub fn set_message<T>(&mut self, val: T)
     where
-        T: Into<Box<[u8]>>,
+        T: Into<Bytes>,
     {
         let buf = val.into();
         match &mut self.state {
@@ -101,7 +102,7 @@ impl RakServer {
                 let mut buf = vec![0u8; config.max_mtu_size as usize].into_boxed_slice();
                 let mut server = RakServerIntl::new(config, addr);
 
-                let (dgram_tx, mut dgram_rx) = unbounded_channel::<(Box<[u8]>, SocketAddr)>();
+                let (dgram_tx, mut dgram_rx) = unbounded_channel::<(Bytes, SocketAddr)>();
                 let (disconnect_tx, mut disconnect_rx) = unbounded_channel::<RakSessionId>();
 
                 let mut stop_deadline: Option<Instant> = None;
@@ -122,7 +123,7 @@ impl RakServer {
                         Ok((len, addr)) = socket.recv_from(&mut buf) => {
                             let now = SystemTime::now();
 
-                            match server.handle(RakServerInput::Datagram(buf[..len].into(), addr, now)) {
+                            match server.handle(RakServerInput::Datagram(Bytes::copy_from_slice(&buf[..len]), addr, now)) {
                                 Ok(_) => {},
                                 Err(e) => debug!("server failed to handle inbound datagram: {e}")
                             }
@@ -359,7 +360,7 @@ mod tests {
 
         drop(server_session);
 
-        let observed = timeout(Duration::from_secs(10), client_session.recv::<Box<[u8]>>()).await;
+        let observed = timeout(Duration::from_secs(10), client_session.recv::<Bytes>()).await;
         assert!(
             matches!(observed, Ok(Err(_))),
             "the peer never saw the disconnect"
@@ -380,7 +381,8 @@ mod tests {
 
         let mut server = RakServer::new("127.0.0.1:19132".parse().unwrap(), |config| {
             config.guid = 123456789;
-            config.message = Box::new(*b"MCPE;Chorus;0;1.0.0;0;-1;123456789;Chorus;Survival");
+            config.message =
+                Bytes::from_static(b"MCPE;Chorus;0;1.0.0;0;-1;123456789;Chorus;Survival");
         });
 
         let _ = server.start().await;

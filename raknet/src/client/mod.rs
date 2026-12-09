@@ -514,6 +514,7 @@ impl RakClient {
 mod tests {
     use super::*;
     use crate::util::flags;
+    use bytes::Bytes;
 
     fn last_datagram_len(client: &mut RakClient) -> u16 {
         let mut len = 0;
@@ -652,11 +653,11 @@ mod tests {
         assert!(matches!(client.state, RakClientState::Handshake1(_)));
     }
 
-    fn encoded(packet: impl RakCodec) -> Box<[u8]> {
+    fn encoded(packet: impl RakCodec) -> Bytes {
         packet.serialized().unwrap()
     }
 
-    fn reply_1(mtu: u16) -> Box<[u8]> {
+    fn reply_1(mtu: u16) -> Bytes {
         encoded(OpenConnectionReply1 {
             guid: 1,
             cookie: None,
@@ -665,7 +666,7 @@ mod tests {
         })
     }
 
-    fn reply_2(addr: SocketAddr, mtu: u16) -> Box<[u8]> {
+    fn reply_2(addr: SocketAddr, mtu: u16) -> Bytes {
         encoded(OpenConnectionReply2::new(1, addr, mtu, false))
     }
 

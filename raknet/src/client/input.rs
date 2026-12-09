@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use std::net::SocketAddr;
 use std::time::SystemTime;
 
@@ -8,7 +9,7 @@ pub enum RakClientInput {
     /// Start the handshake with the address; fails with `AlreadyConnected` unless idle.
     Connect(SocketAddr, SystemTime),
     /// A datagram received from the given address.
-    Datagram(Box<[u8]>, SocketAddr, SystemTime),
+    Datagram(Bytes, SocketAddr, SystemTime),
     /// Run timers: handshake retries, the connect timeout and the session's updates.
     Update(SystemTime),
     /// Return to idle, discarding any handshake or session without notifying the peer.

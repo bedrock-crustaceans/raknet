@@ -38,7 +38,7 @@ fn main() -> std::io::Result<()> {
     App::new()
         .add_plugins((ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)), RakServerPlugin))
         .insert_resource(RakServer::new("0.0.0.0:7777".parse().unwrap(), |config| {
-            config.message = Box::new(*b"my server");
+            config.message = Bytes::from_static(b"my server");
         })?)
         .add_systems(Update, (on_connect, echo))
         .run();
@@ -86,7 +86,7 @@ fn on_event(mut events: MessageReader<RakClientEvent>, mut client: ResMut<RakCli
     for event in events.read() {
         match event {
             RakClientEvent::Connected => {
-                let _ = client.send([HELLO], RakReliability::ReliableOrdered, RakPriority::Immediate);
+                let _ = client.send(vec![HELLO], RakReliability::ReliableOrdered, RakPriority::Immediate);
             }
             RakClientEvent::ConnectFailed { error } => println!("could not connect: {error}"),
             RakClientEvent::Disconnected { reason } => println!("disconnected: {reason:?}"),
