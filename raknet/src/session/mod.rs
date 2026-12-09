@@ -20,6 +20,7 @@ use crate::session::input::RakSessionInput;
 use crate::session::output::{RakDisconnectReason, RakSessionOutput};
 use crate::types::priority::RakPriority;
 use crate::types::reliability::RakReliability;
+use crate::types::send::RakSendOptions;
 use crate::util::constants::{DGRAM_HEADER_SIZE, DGRAM_MTU_OVERHEAD, UDP_HEADER_SIZE};
 use crate::util::socket_addr::get_overhead;
 use crate::util::{flags, packet_id, u24};
@@ -362,16 +363,16 @@ impl Sans for RakSession {
                     _ => self.handle_frame_set(&mut cursor, now)?,
                 }
             }
-            RakSessionInput::Send(buf, reliability, priority, now) => match buf.first() {
+            RakSessionInput::Send(buf, options, now) => match buf.first() {
                 None => return Err(RakSessionError::EmptyMessage),
                 Some(&id) if packet_id::RESERVED.contains(&id) => {
                     return Err(RakSessionError::ReservedPacketId(id));
                 }
-                Some(_) => self.queue_send(buf, reliability, priority, now)?,
+                Some(_) => self.queue_send(buf, options, now)?,
             },
             #[cfg(feature = "unchecked")]
-            RakSessionInput::SendUnchecked(buf, reliability, priority, now) => {
-                self.send_unchecked(buf, reliability, priority, now)?
+            RakSessionInput::SendUnchecked(buf, options, now) => {
+                self.send_unchecked(buf, options, now)?
             }
             RakSessionInput::Update(now) => self.handle_timeout(now)?,
             RakSessionInput::Disconnect(now) => self.close(now)?,
@@ -486,25 +487,26 @@ impl RakSession {
     pub(crate) fn send_unchecked(
         &mut self,
         buf: Box<[u8]>,
-        reliability: RakReliability,
-        priority: RakPriority,
+        options: RakSendOptions,
         now: SystemTime,
     ) -> Result<(), RakSessionError> {
         if buf.is_empty() {
             return Err(RakSessionError::EmptyMessage);
         }
-        self.queue_send(buf, reliability, priority, now)
+        self.queue_send(buf, options, now)
     }
 
     fn queue_send(
         &mut self,
         buf: Box<[u8]>,
-        reliability: RakReliability,
-        priority: RakPriority,
+        options: RakSendOptions,
         now: SystemTime,
     ) -> Result<(), RakSessionError> {
         if self.state == RakSessionState::Closing {
             return Err(RakSessionError::Closed);
+        }
+        if options.channel as usize >= self.outbound_ord_idx.len() {
+            return Err(RakSessionError::OrderChannelExceeded(options.channel));
         }
         if buf.len() > self.max_message_len() {
             return Err(RakSessionError::MessageSizeExceeded(buf.len()));
@@ -517,7 +519,9 @@ impl RakSession {
             self.disconnect(true, RakDisconnectReason::OutboundBytesExceeded, now)?;
             return Ok(());
         }
-        self.send_frame(Frame::new(reliability, buf), priority, now)?;
+        let mut frame = Frame::new(options.reliability, buf);
+        frame.order_channel = options.channel;
+        self.send_frame(frame, options.priority, now)?;
         Ok(())
     }
 
@@ -573,7 +577,11 @@ impl RakSession {
 
             let reliability = RakReliability::Unreliable;
             let priority = RakPriority::Immediate;
-            self.send_unchecked(ping.serialized()?, reliability, priority, now)?;
+            self.send_unchecked(
+                ping.serialized()?,
+                RakSendOptions::new(reliability, priority),
+                now,
+            )?;
 
             self.last_ping = now;
         }
@@ -1393,7 +1401,11 @@ impl RakSession {
 
         let reliability = RakReliability::Unreliable;
         let priority = RakPriority::Immediate;
-        _ = self.send_unchecked(pong.serialized()?, reliability, priority, now);
+        _ = self.send_unchecked(
+            pong.serialized()?,
+            RakSendOptions::new(reliability, priority),
+            now,
+        );
         Ok(())
     }
 
@@ -1477,8 +1489,7 @@ mod tests {
         let send = |session: &mut RakSession, buf: &[u8]| {
             session.handle(RakSessionInput::Send(
                 buf.into(),
-                RakReliability::ReliableOrdered,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 SystemTime::now(),
             ))
         };
@@ -1510,8 +1521,7 @@ mod tests {
         let send = |session: &mut RakSession, buf: &[u8]| {
             session.handle(RakSessionInput::SendUnchecked(
                 buf.into(),
-                RakReliability::ReliableOrdered,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 SystemTime::now(),
             ))
         };
@@ -1538,8 +1548,7 @@ mod tests {
         session
             .handle(RakSessionInput::Send(
                 Box::from(*b"\xFEhello"),
-                RakReliability::ReliableOrdered,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             ))
             .unwrap();
@@ -1564,8 +1573,7 @@ mod tests {
         resumed
             .handle(RakSessionInput::Send(
                 Box::from(*b"\xFEworld"),
-                RakReliability::ReliableOrdered,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             ))
             .unwrap();
@@ -1654,6 +1662,37 @@ mod tests {
         session.handle_frame(frame, SystemTime::now()).unwrap();
 
         assert_eq!(session.inbound_ord_idx[4], 0);
+    }
+
+    #[test]
+    fn sends_use_the_requested_ordering_channel() {
+        let mut session = RakSession::new(
+            RakSessionId(0),
+            "127.0.0.1:19132".parse().unwrap(),
+            0,
+            crate::util::constants::MAX_MTU_SIZE,
+            |_| {},
+        );
+        let send = |session: &mut RakSession, channel: u8| {
+            session.handle(RakSessionInput::Send(
+                Box::new([0xFE]),
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal)
+                    .channel(channel),
+                SystemTime::now(),
+            ))
+        };
+
+        send(&mut session, 3).unwrap();
+        send(&mut session, 3).unwrap();
+        send(&mut session, 31).unwrap();
+
+        assert_eq!(session.outbound_ord_idx[0], 0);
+        assert_eq!(session.outbound_ord_idx[3], 2);
+        assert_eq!(session.outbound_ord_idx[31], 1);
+        assert!(matches!(
+            send(&mut session, 32),
+            Err(RakSessionError::OrderChannelExceeded(32))
+        ));
     }
 
     #[test]
@@ -2124,8 +2163,7 @@ mod tests {
             sender
                 .handle(RakSessionInput::Send(
                     Box::new([0xFE, i]),
-                    RakReliability::ReliableOrdered,
-                    RakPriority::Immediate,
+                    RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                     now,
                 ))
                 .unwrap();
@@ -2563,8 +2601,7 @@ mod tests {
                     session
                         .handle(RakSessionInput::Send(
                             vec![0xFE; 64 * 1024].into_boxed_slice(),
-                            reliability,
-                            priority,
+                            RakSendOptions::new(reliability, priority),
                             now,
                         ))
                         .unwrap();
@@ -2628,8 +2665,7 @@ mod tests {
 
         a.handle(RakSessionInput::Send(
             payload.clone(),
-            RakReliability::ReliableOrdered,
-            RakPriority::Normal,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
             t0,
         ))
         .unwrap();
@@ -2671,8 +2707,7 @@ mod tests {
 
         a.handle(RakSessionInput::Send(
             vec![0xFE, 1].into(),
-            RakReliability::ReliableOrdered,
-            RakPriority::Normal,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
             t0,
         ))
         .unwrap();
@@ -2699,8 +2734,7 @@ mod tests {
 
         a.handle(RakSessionInput::Send(
             payload.clone(),
-            RakReliability::ReliableOrdered,
-            RakPriority::Immediate,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
             t0,
         ))
         .unwrap();
@@ -2722,8 +2756,7 @@ mod tests {
         for _ in 0..100 {
             let send = RakSessionInput::Send(
                 vec![0xFE; 1024].into_boxed_slice(),
-                RakReliability::ReliableOrdered,
-                RakPriority::Normal,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
                 now,
             );
             if session.handle(send).is_err() {
@@ -2747,8 +2780,7 @@ mod tests {
         for _ in 0..(RELIABLE_WINDOW as usize + 2000) {
             let send = RakSessionInput::Send(
                 vec![0xFE].into_boxed_slice(),
-                RakReliability::ReliableOrdered,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             );
             session.handle(send).unwrap();
@@ -2776,8 +2808,7 @@ mod tests {
             for _ in 0..3000 {
                 a.handle(RakSessionInput::Send(
                     Box::new([0xfe]),
-                    RakReliability::Reliable,
-                    RakPriority::Normal,
+                    RakSendOptions::new(RakReliability::Reliable, RakPriority::Normal),
                     now,
                 ))
                 .unwrap();
@@ -2801,8 +2832,7 @@ mod tests {
                 message.extend_from_slice(&(index as u32).to_le_bytes());
                 a.handle(RakSessionInput::Send(
                     message.into_boxed_slice(),
-                    RakReliability::ReliableOrdered,
-                    RakPriority::Normal,
+                    RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
                     now,
                 ))
                 .unwrap();
@@ -2858,8 +2888,7 @@ mod tests {
     fn send(session: &mut RakSession, len: usize, now: SystemTime) -> Result<(), RakSessionError> {
         session.handle(RakSessionInput::Send(
             vec![0xFE; len].into_boxed_slice(),
-            RakReliability::ReliableOrdered,
-            RakPriority::Normal,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
             now,
         ))
     }
@@ -2987,8 +3016,7 @@ mod tests {
         for _ in 0..6000 {
             a.handle(RakSessionInput::Send(
                 Box::new([0xFE]),
-                RakReliability::Reliable,
-                RakPriority::Normal,
+                RakSendOptions::new(RakReliability::Reliable, RakPriority::Normal),
                 now,
             ))
             .unwrap();
@@ -3031,8 +3059,7 @@ mod tests {
 
         a.handle(RakSessionInput::Send(
             vec![0xFE; 1024].into_boxed_slice(),
-            RakReliability::ReliableOrdered,
-            RakPriority::Normal,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Normal),
             now,
         ))
         .unwrap();

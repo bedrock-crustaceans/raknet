@@ -24,6 +24,7 @@ use crate::protocol::packets::unconnected_ping::UnconnectedPing;
 use crate::protocol::packets::unconnected_pong::UnconnectedPong;
 use crate::sans::Sans;
 use crate::session::RakSessionId;
+use crate::types::send::RakSendOptions;
 use crate::util::socket_addr::get_overhead;
 use crate::util::{constants, packet_id};
 use std::cmp::min;
@@ -439,8 +440,7 @@ impl RakClient {
 
         session.send_unchecked(
             req.serialized()?,
-            RakReliability::ReliableOrdered,
-            RakPriority::Immediate,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
             now,
         )?;
 
@@ -498,8 +498,7 @@ impl RakClient {
 
         session.send_unchecked(
             incoming.serialized()?,
-            RakReliability::ReliableOrdered,
-            RakPriority::Immediate,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
             now,
         )?;
 

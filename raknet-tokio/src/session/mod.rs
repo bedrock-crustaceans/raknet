@@ -48,17 +48,17 @@ impl RakSession {
                     msg = msg_rx.recv(), if !handle_dropped => {
                         if let Some(msg) = msg {
                         match msg {
-                            RakSessionMsg::Send(buf, reliability, priority, sender) => {
+                            RakSessionMsg::Send(buf, options, sender) => {
                                 let now = SystemTime::now();
 
-                                let res = session.handle(RakSessionInput::Send(buf, reliability, priority, now));
+                                let res = session.handle(RakSessionInput::Send(buf, options, now));
                                 let _ = sender.send(res);
                             }
                             #[cfg(feature = "unchecked")]
-                            RakSessionMsg::SendUnchecked(buf, reliability, priority, sender) => {
+                            RakSessionMsg::SendUnchecked(buf, options, sender) => {
                                 let now = SystemTime::now();
 
-                                let res = session.handle(RakSessionInput::SendUnchecked(buf, reliability, priority, now));
+                                let res = session.handle(RakSessionInput::SendUnchecked(buf, options, now));
                                 let _ = sender.send(res);
                             }
                             RakSessionMsg::Close(sender) => {
@@ -153,6 +153,8 @@ impl RakSession {
             .ok_or(RakSessionError::Closed)
     }
 
+    /// Queues a message on channel `0`. Its first byte is its id, and ids `0x00..=0x85` are
+    /// reserved for RakNet.
     pub async fn send<T>(
         &self,
         buf: T,
@@ -162,10 +164,19 @@ impl RakSession {
     where
         T: Into<Box<[u8]>>,
     {
+        self.send_with(buf, RakSendOptions::new(reliability, priority))
+            .await
+    }
+
+    /// Queues a message with explicit [`RakSendOptions`], such as an ordering channel.
+    pub async fn send_with<T>(&self, buf: T, options: RakSendOptions) -> Result<(), RakSessionError>
+    where
+        T: Into<Box<[u8]>>,
+    {
         let (tx, rx) = oneshot::channel();
 
         self.msg_tx
-            .send(RakSessionMsg::Send(buf.into(), reliability, priority, tx))
+            .send(RakSessionMsg::Send(buf.into(), options, tx))
             .map_err(|_| RakSessionError::Closed)?;
         rx.await.map_err(|_| RakSessionError::Closed)?
     }
@@ -176,8 +187,7 @@ impl RakSession {
     pub async fn send_unchecked<T>(
         &self,
         buf: T,
-        reliability: RakReliability,
-        priority: RakPriority,
+        options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
         T: Into<Box<[u8]>>,
@@ -185,12 +195,7 @@ impl RakSession {
         let (tx, rx) = oneshot::channel();
 
         self.msg_tx
-            .send(RakSessionMsg::SendUnchecked(
-                buf.into(),
-                reliability,
-                priority,
-                tx,
-            ))
+            .send(RakSessionMsg::SendUnchecked(buf.into(), options, tx))
             .map_err(|_| RakSessionError::Closed)?;
         rx.await.map_err(|_| RakSessionError::Closed)?
     }
@@ -295,8 +300,7 @@ mod tests {
         for _ in 0..SESSION_QUEUE_CAPACITY + 64 {
             peer.handle(RakSessionInput::Send(
                 Box::new([0xFE, 1]),
-                RakReliability::Unreliable,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::Unreliable, RakPriority::Immediate),
                 now,
             ))
             .unwrap();

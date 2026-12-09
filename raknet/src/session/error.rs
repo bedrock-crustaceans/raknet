@@ -17,6 +17,9 @@ pub enum RakSessionError {
     #[error("message of {0} bytes exceeds the send limit")]
     /// The message is larger than `RakSession::max_message_len`.
     MessageSizeExceeded(usize),
+    #[error("ordering channel {0} exceeds the 32 channels")]
+    /// The ordering channel is not in `0..32`.
+    OrderChannelExceeded(u8),
     #[error("frame of {0} bytes exceeds the datagram size")]
     /// A frame does not fit in one datagram.
     FrameSizeExceeded(usize),

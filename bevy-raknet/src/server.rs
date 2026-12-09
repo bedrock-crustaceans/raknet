@@ -129,7 +129,7 @@ impl RakServer {
         let _ = self.intl.handle(RakServerInput::Unblock(ip));
     }
 
-    /// Queues a message on session `id`. Its first byte is its id, and ids `0x00..=0x85`
+    /// Queues a message on session `id`, on ordering channel `0`. Its first byte is its id, and ids `0x00..=0x85`
     /// are reserved for RakNet.
     pub fn send<T>(
         &mut self,
@@ -141,27 +141,41 @@ impl RakServer {
     where
         T: Into<Box<[u8]>>,
     {
-        let now = SystemTime::now();
-        let input = RakSessionInput::Send(buf.into(), reliability, priority, now);
-        self.send_input(id, input, now)
+        self.send_with(id, buf, RakSendOptions::new(reliability, priority))
     }
 
-    /// Like [`send`](Self::send), but skips the reserved id check (`0x00..=0x85`).
+    /// Like [`send`](Self::send), with explicit [`RakSendOptions`] such as an ordering channel.
+    pub fn send_with<T>(
+        &mut self,
+        id: RakSessionId,
+        buf: T,
+        options: RakSendOptions,
+    ) -> Result<(), RakSessionError>
+    where
+        T: Into<Box<[u8]>>,
+    {
+        let now = SystemTime::now();
+        self.send_input(id, RakSessionInput::Send(buf.into(), options, now), now)
+    }
+
+    /// Like [`send_with`](Self::send_with), but skips the reserved id check (`0x00..=0x85`).
     #[cfg(feature = "unchecked")]
     #[cfg_attr(docsrs, doc(cfg(feature = "unchecked")))]
     pub fn send_unchecked<T>(
         &mut self,
         id: RakSessionId,
         buf: T,
-        reliability: RakReliability,
-        priority: RakPriority,
+        options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
         T: Into<Box<[u8]>>,
     {
         let now = SystemTime::now();
-        let input = RakSessionInput::SendUnchecked(buf.into(), reliability, priority, now);
-        self.send_input(id, input, now)
+        self.send_input(
+            id,
+            RakSessionInput::SendUnchecked(buf.into(), options, now),
+            now,
+        )
     }
 
     fn send_input(
@@ -184,11 +198,19 @@ impl RakServer {
     where
         T: Into<Box<[u8]>>,
     {
+        self.broadcast_with(buf, RakSendOptions::new(reliability, priority));
+    }
+
+    /// Like [`broadcast`](Self::broadcast), with explicit [`RakSendOptions`].
+    pub fn broadcast_with<T>(&mut self, buf: T, options: RakSendOptions)
+    where
+        T: Into<Box<[u8]>>,
+    {
         let buf: Box<[u8]> = buf.into();
         let now = SystemTime::now();
 
         for id in self.session_ids() {
-            let input = RakSessionInput::Send(buf.clone(), reliability, priority.clone(), now);
+            let input = RakSessionInput::Send(buf.clone(), options.clone(), now);
             if let Err(e) = self.send_input(id, input, now) {
                 debug!("broadcast skipped session {id:?}: {e}");
             }

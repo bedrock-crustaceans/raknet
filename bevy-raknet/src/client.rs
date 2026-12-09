@@ -187,7 +187,7 @@ impl RakClient {
         self.session.as_ref().map(RakSessionIntl::max_message_len)
     }
 
-    /// Queues a message on the open session. Its first byte is its id, and ids
+    /// Queues a message on the open session, on ordering channel `0`. Its first byte is its id, and ids
     /// `0x00..=0x85` are reserved for RakNet.
     pub fn send<T>(
         &mut self,
@@ -198,24 +198,30 @@ impl RakClient {
     where
         T: Into<Box<[u8]>>,
     {
-        let input = RakSessionInput::Send(buf.into(), reliability, priority, SystemTime::now());
+        self.send_with(buf, RakSendOptions::new(reliability, priority))
+    }
+
+    /// Like [`send`](Self::send), with explicit [`RakSendOptions`] such as an ordering channel.
+    pub fn send_with<T>(&mut self, buf: T, options: RakSendOptions) -> Result<(), RakSessionError>
+    where
+        T: Into<Box<[u8]>>,
+    {
+        let input = RakSessionInput::Send(buf.into(), options, SystemTime::now());
         self.send_input(input)
     }
 
-    /// Like [`send`](Self::send), but skips the reserved id check (`0x00..=0x85`).
+    /// Like [`send_with`](Self::send_with), but skips the reserved id check (`0x00..=0x85`).
     #[cfg(feature = "unchecked")]
     #[cfg_attr(docsrs, doc(cfg(feature = "unchecked")))]
     pub fn send_unchecked<T>(
         &mut self,
         buf: T,
-        reliability: RakReliability,
-        priority: RakPriority,
+        options: RakSendOptions,
     ) -> Result<(), RakSessionError>
     where
         T: Into<Box<[u8]>>,
     {
-        let input =
-            RakSessionInput::SendUnchecked(buf.into(), reliability, priority, SystemTime::now());
+        let input = RakSessionInput::SendUnchecked(buf.into(), options, SystemTime::now());
         self.send_input(input)
     }
 

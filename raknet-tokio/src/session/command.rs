@@ -1,18 +1,16 @@
-use raknet::prelude::{RakPriority, RakReliability, RakSessionError, RakSessionSnapshot};
+use raknet::prelude::{RakSendOptions, RakSessionError, RakSessionSnapshot};
 use tokio::sync::oneshot::Sender;
 
 pub enum RakSessionMsg {
     Send(
         Box<[u8]>,
-        RakReliability,
-        RakPriority,
+        RakSendOptions,
         Sender<Result<(), RakSessionError>>,
     ),
     #[cfg(feature = "unchecked")]
     SendUnchecked(
         Box<[u8]>,
-        RakReliability,
-        RakPriority,
+        RakSendOptions,
         Sender<Result<(), RakSessionError>>,
     ),
     Close(Sender<Result<(), RakSessionError>>),

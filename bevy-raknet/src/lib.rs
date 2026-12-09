@@ -52,6 +52,6 @@ pub mod prelude {
     pub use crate::server::{RakServer, RakServerEvent, RakServerPlugin, RakServerSet};
     pub use raknet::prelude::{
         RakClientConfig, RakClientError, RakDisconnectReason, RakPriority, RakReliability,
-        RakServerConfig, RakSessionError, RakSessionId,
+        RakSendOptions, RakServerConfig, RakSessionError, RakSessionId,
     };
 }

@@ -1,5 +1,4 @@
-use crate::types::RakReliability;
-use crate::types::priority::RakPriority;
+use crate::types::RakSendOptions;
 use std::time::SystemTime;
 
 #[derive(Clone, Debug)]
@@ -7,12 +6,12 @@ use std::time::SystemTime;
 pub enum RakSessionInput {
     /// A datagram received from the peer.
     Datagram(Box<[u8]>, SystemTime),
-    /// Queue a message; fails on an empty message, a reserved first byte (`0x00..=0x85`), a message above the size limit, or a closing session.
-    Send(Box<[u8]>, RakReliability, RakPriority, SystemTime),
+    /// Queue a message; fails on an empty message, a reserved first byte (`0x00..=0x85`), an ordering channel above 31, a message above the size limit, or a closing session.
+    Send(Box<[u8]>, RakSendOptions, SystemTime),
     /// Like `Send`, but skips the reserved id check (`0x00..=0x85`).
     #[cfg(feature = "unchecked")]
     #[cfg_attr(docsrs, doc(cfg(feature = "unchecked")))]
-    SendUnchecked(Box<[u8]>, RakReliability, RakPriority, SystemTime),
+    SendUnchecked(Box<[u8]>, RakSendOptions, SystemTime),
     /// Run timers: timeout checks, autoflush, resends and keepalive pings.
     Update(SystemTime),
     /// Graceful close: stop accepting sends, flush pending data, then notify the peer.

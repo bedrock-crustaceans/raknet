@@ -26,6 +26,7 @@ use crate::session::state::RakSessionState;
 use crate::session::{RakSession, RakSessionId};
 use crate::types::priority::RakPriority;
 use crate::types::reliability::RakReliability;
+use crate::types::send::RakSendOptions;
 use crate::util::socket_addr::get_overhead;
 use crate::util::{constants, flags, packet_id};
 use config::RakServerConfig;
@@ -666,8 +667,7 @@ impl RakServer {
 
         session.send_unchecked(
             accepted.serialized()?,
-            RakReliability::ReliableOrdered,
-            RakPriority::Immediate,
+            RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
             now,
         )?;
 
@@ -1386,8 +1386,7 @@ mod tests {
         session
             .handle(RakSessionInput::Send(
                 b"\xFEhello".to_vec().into_boxed_slice(),
-                RakReliability::ReliableOrdered,
-                RakPriority::Immediate,
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
                 now,
             ))
             .unwrap();
