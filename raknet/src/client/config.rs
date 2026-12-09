@@ -24,6 +24,8 @@ pub struct RakClientConfig {
     pub conn_attempt_max: usize,
     /// How long a session may go without hearing from the peer before it closes with `Timeout`. Default 15 s.
     pub session_timeout: Duration,
+    /// Bytes per second of new data each session may send; retransmissions are not limited. `None` leaves only congestion control. Default `None`.
+    pub max_outgoing_bytes_per_second: Option<u64>,
     /// How long an unreliable message may wait in the send queue before it is dropped; `None` keeps it until sent. Default `None`.
     pub unreliable_timeout: Option<Duration>,
     /// Password sent with the connection request; a server expecting another one refuses with `InvalidPassword`. Default empty.
@@ -43,6 +45,7 @@ impl Default for RakClientConfig {
             conn_attempt_max: constants::CONNECTION_ATTEMPT_MAX,
             password: Bytes::new(),
             unreliable_timeout: None,
+            max_outgoing_bytes_per_second: None,
             session_timeout: constants::SESSION_TIMEOUT,
         }
     }

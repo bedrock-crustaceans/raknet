@@ -41,6 +41,8 @@ pub struct RakServerConfig {
     pub cookies: bool,
     /// How long a session may go without hearing from the peer before it closes with `Timeout`. Default 15 s.
     pub session_timeout: Duration,
+    /// Bytes per second of new data each session may send; retransmissions are not limited. `None` leaves only congestion control. Default `None`.
+    pub max_outgoing_bytes_per_second: Option<u64>,
     /// How long an unreliable message may wait in the send queue before it is dropped; `None` keeps it until sent. Default `None`.
     pub unreliable_timeout: Option<Duration>,
     /// Password clients must send with their connection request, compared byte for byte; others are refused with an invalid password notice. Default empty.
@@ -74,6 +76,7 @@ impl Default for RakServerConfig {
             cookies: false,
             password: Bytes::new(),
             unreliable_timeout: None,
+            max_outgoing_bytes_per_second: None,
             session_timeout: constants::SESSION_TIMEOUT,
             require_dialled_port: false,
         }

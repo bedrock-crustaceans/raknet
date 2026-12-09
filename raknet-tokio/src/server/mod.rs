@@ -35,7 +35,10 @@ impl RakServer {
         conf(&mut config);
 
         RakServer {
-            state: RakServerState::Initialized(Initialized { addr, config }),
+            state: RakServerState::Initialized(Initialized {
+                addr,
+                config: Box::new(config),
+            }),
         }
     }
 
@@ -100,7 +103,7 @@ impl RakServer {
                 let mut sessions: HashMap<RakSessionId, Sender<RakSessionInput>> = HashMap::new();
 
                 let mut buf = vec![0u8; config.max_mtu_size as usize].into_boxed_slice();
-                let mut server = RakServerIntl::new(config, addr);
+                let mut server = RakServerIntl::new(*config, addr);
 
                 let (dgram_tx, mut dgram_rx) = unbounded_channel::<(Bytes, SocketAddr)>();
                 let (disconnect_tx, mut disconnect_rx) = unbounded_channel::<RakSessionId>();

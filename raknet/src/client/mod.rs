@@ -451,6 +451,7 @@ impl RakClient {
             RakSession::new(RakSessionId(0), addr, self.config.guid, self.mtu, |conf| {
                 conf.unreliable_timeout = self.config.unreliable_timeout;
                 conf.timeout = self.config.session_timeout;
+                conf.max_outgoing_bytes_per_second = self.config.max_outgoing_bytes_per_second;
             });
 
         let req = ConnectionRequest {

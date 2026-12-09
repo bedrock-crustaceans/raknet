@@ -665,6 +665,7 @@ impl RakServer {
             conf.ordering_channels = self.config.max_ordering_channels;
             conf.unreliable_timeout = self.config.unreliable_timeout;
             conf.timeout = self.config.session_timeout;
+            conf.max_outgoing_bytes_per_second = self.config.max_outgoing_bytes_per_second;
         });
 
         self.session_pending.insert(addr, (now, session));

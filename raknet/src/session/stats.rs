@@ -98,6 +98,7 @@ pub(crate) struct Stats {
     bytes_received: Counter,
     bytes_resent: Counter,
     frame_bytes_sent: Counter,
+    new_bytes_sent: Counter,
     messages_sent: Counter,
     messages_received: Counter,
     pings: VecDeque<Duration>,
@@ -115,6 +116,14 @@ impl Stats {
 
     pub(crate) fn frames_sent(&mut self, now: SystemTime, bytes: usize) {
         self.frame_bytes_sent.add(now, bytes as u64);
+    }
+
+    pub(crate) fn new_frames_sent(&mut self, now: SystemTime, bytes: usize) {
+        self.new_bytes_sent.add(now, bytes as u64);
+    }
+
+    pub(crate) fn new_bytes_last_second(&self, now: SystemTime) -> u64 {
+        self.new_bytes_sent.last_second(now)
     }
 
     pub(crate) fn resent(&mut self, now: SystemTime, bytes: usize) {

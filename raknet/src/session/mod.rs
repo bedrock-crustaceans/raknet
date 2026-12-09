@@ -819,15 +819,24 @@ impl RakSession {
     fn send_queue(&mut self, now: SystemTime) -> Result<(), RakSessionError> {
         self.drop_stale_unreliable(now);
         let mut bandwidth = self.congestion_controller.transmission_bandwidth();
+        let mut allowance = self
+            .config
+            .max_outgoing_bytes_per_second
+            .map(|limit| limit.saturating_sub(self.stats.new_bytes_last_second(now)) as usize);
         let oldest_reliable = self.oldest_unacked_reliable();
         let window = self.reliable_window();
 
         let mut frames = Vec::new();
         for queue in &mut self.outbound_queue {
             while let Some(frame) = queue.pop_front_if(|f| {
-                f.size_hint() <= bandwidth && within_reliable_window(f, oldest_reliable, window)
+                f.size_hint() <= bandwidth
+                    && allowance != Some(0)
+                    && within_reliable_window(f, oldest_reliable, window)
             }) {
                 bandwidth -= frame.size_hint();
+                if let Some(left) = allowance.as_mut() {
+                    *left = left.saturating_sub(frame.size_hint());
+                }
                 self.outbound_bytes = self.outbound_bytes.saturating_sub(frame.size_hint());
                 frames.push(frame);
             }
@@ -915,6 +924,9 @@ impl RakSession {
         let buf = frameset.serialized()?;
 
         self.stats.frames_sent(now, frameset.size_hint());
+        if first_send {
+            self.stats.new_frames_sent(now, frameset.size_hint());
+        }
         match immediate {
             true => {
                 self.stats.sent(now, buf.len());
@@ -3292,6 +3304,31 @@ mod tests {
         session.tick(now).unwrap();
 
         assert!(packets(&mut session).is_empty());
+    }
+
+    #[test]
+    fn the_outgoing_bandwidth_limit_holds_new_messages_for_a_second() {
+        let mut a = session(1, 1);
+        a.config.max_outgoing_bytes_per_second = Some(1000);
+        let t0 = SystemTime::now();
+        for byte in 0..10u8 {
+            let mut payload = vec![0xFE; 400];
+            payload[1] = byte;
+            a.handle(RakSessionInput::Send(
+                payload.into(),
+                RakSendOptions::new(RakReliability::Unreliable, RakPriority::Normal),
+                t0,
+            ))
+            .unwrap();
+        }
+        let sent_by = |a: &mut RakSession, at: SystemTime| {
+            a.tick(at).unwrap();
+            frames_of(&datagrams_of(&drain_outputs(a))).len()
+        };
+
+        assert_eq!(sent_by(&mut a, t0), 3);
+        assert_eq!(sent_by(&mut a, t0 + Duration::from_millis(500)), 0);
+        assert_eq!(sent_by(&mut a, t0 + Duration::from_millis(1100)), 3);
     }
 
     #[test]

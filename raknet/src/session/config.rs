@@ -25,6 +25,8 @@ pub struct RakSessionConfig {
     pub unreliable_timeout: Option<Duration>,
     /// How long the session may go without receiving a datagram, or wait on an incomplete split or reliable gap, before it closes with `Timeout`. Default 15 s.
     pub timeout: Duration,
+    /// Bytes per second of new data the session may send; once the last second's total reaches it, queued messages wait. Retransmissions are not limited. `None` leaves only congestion control. Default `None`.
+    pub max_outgoing_bytes_per_second: Option<u64>,
 }
 
 impl Default for RakSessionConfig {
@@ -39,6 +41,7 @@ impl Default for RakSessionConfig {
             close_timeout: CLOSE_TIMEOUT,
             unreliable_timeout: None,
             timeout: SESSION_TIMEOUT,
+            max_outgoing_bytes_per_second: None,
         }
     }
 }

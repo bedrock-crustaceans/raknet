@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 
 pub struct Initialized {
     pub(crate) addr: SocketAddr,
-    pub(crate) config: RakServerConfig,
+    pub(crate) config: Box<RakServerConfig>,
 }
 
 pub struct Running {
