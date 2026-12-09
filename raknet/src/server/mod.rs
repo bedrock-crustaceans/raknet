@@ -542,6 +542,7 @@ impl RakServer {
                 .config
                 .cookies
                 .then(|| self.cookie(self.cookie_salts[0], addr)),
+            public_key: None,
             mtu: (request.mtu + constants::UDP_HEADER_SIZE + get_overhead(&addr))
                 .clamp(self.config.min_mtu_size, self.config.max_mtu_size),
         };
@@ -1103,10 +1104,20 @@ mod tests {
             && server.session_pending.contains_key(&client_addr)
     }
 
+    fn cookie_server(addr: SocketAddr) -> RakServer {
+        RakServer::new(
+            RakServerConfig {
+                cookies: true,
+                ..Default::default()
+            },
+            addr,
+        )
+    }
+
     #[test]
-    fn reply_1_carries_a_cookie_by_default() {
+    fn reply_1_carries_a_cookie_when_enabled() {
         let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
-        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let mut server = cookie_server(server_addr);
 
         let cookie = cookie_for(
             &mut server,
@@ -1121,7 +1132,7 @@ mod tests {
     fn request_2_without_a_cookie_is_ignored() {
         let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
         let client_addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
-        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let mut server = cookie_server(server_addr);
         let now = SystemTime::now();
 
         cookie_for(&mut server, client_addr, now);
@@ -1140,7 +1151,7 @@ mod tests {
         let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
         let client_addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let spoofed_addr: SocketAddr = "127.0.0.2:1".parse().unwrap();
-        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let mut server = cookie_server(server_addr);
         let now = SystemTime::now();
 
         let cookie = cookie_for(&mut server, client_addr, now);
@@ -1164,7 +1175,7 @@ mod tests {
     #[test]
     fn cookie_survives_one_rotation_but_not_two() {
         let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
-        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let mut server = cookie_server(server_addr);
         let now = SystemTime::now();
 
         let recent: SocketAddr = "127.0.0.1:1".parse().unwrap();
@@ -1191,16 +1202,10 @@ mod tests {
     }
 
     #[test]
-    fn cookies_can_be_disabled() {
+    fn cookies_are_off_by_default() {
         let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
         let client_addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
-        let mut server = RakServer::new(
-            RakServerConfig {
-                cookies: false,
-                ..Default::default()
-            },
-            server_addr,
-        );
+        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
         let now = SystemTime::now();
 
         assert_eq!(cookie_for(&mut server, client_addr, now), None);

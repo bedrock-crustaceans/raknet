@@ -36,9 +36,7 @@ pub struct RakServerConfig {
     /// How long an address stays blocked after exceeding `online_packet_limit`. Default 10 s.
     pub block_duration: Duration,
 
-    /// Reserved for the handshake security flag. Not currently read; replies always report security off. Default `false`.
-    pub security: bool,
-    /// Whether the handshake uses a per-address cookie, and requests with a wrong or missing cookie are ignored. Default `true`.
+    /// Whether the handshake uses a per-address cookie, and requests with a wrong or missing cookie are ignored. Clients built with RakNet's security support expect a public key alongside the cookie and cannot connect when this is on. Default `false`.
     pub cookies: bool,
     /// Whether the port the client says it dialled must equal the server's bound port, else the request is refused. Default `false`.
     pub require_dialled_port: bool,
@@ -66,8 +64,7 @@ impl Default for RakServerConfig {
 
             block_duration: constants::BLOCK_DURATION,
 
-            security: false,
-            cookies: true,
+            cookies: false,
             require_dialled_port: false,
         }
     }

@@ -17,7 +17,7 @@ pub enum RakClientError {
     /// The supplied time was before the Unix epoch.
     SystemTimeError(#[from] SystemTimeError),
     #[error("Security Unsupported")]
-    /// The server requested the handshake security extension, which is not supported.
+    /// The server requires RakNet's encrypted connections, which are not supported.
     SecurityUnsupported,
     #[error("Connection Failed")]
     /// The connect timed out, ran out of attempts, or the session closed before connecting.

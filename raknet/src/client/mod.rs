@@ -376,6 +376,10 @@ impl RakClient {
         buf: &mut Cursor<&[u8]>,
     ) -> Result<(), RakClientError> {
         let reply = OpenConnectionReply1::deserialize(buf)?;
+        if reply.public_key.is_some() {
+            debug!("RakClient failed to connect because the server requires security");
+            return Err(RakClientError::SecurityUnsupported);
+        }
 
         self.mtu = self.negotiated_mtu(reply.mtu)?;
         self.cookie = reply.cookie;
@@ -656,6 +660,7 @@ mod tests {
         encoded(OpenConnectionReply1 {
             guid: 1,
             cookie: None,
+            public_key: None,
             mtu,
         })
     }
@@ -680,6 +685,27 @@ mod tests {
             matches!(result, Err(RakClientError::InvalidMtu(20))),
             "got {result:?}"
         );
+    }
+
+    #[test]
+    fn reply_1_with_a_public_key_is_rejected() {
+        let mut client = RakClient::new(RakClientConfig::default());
+        let addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        client.state = RakClientState::Handshake1(addr);
+
+        let reply = encoded(OpenConnectionReply1 {
+            guid: 1,
+            cookie: Some(7),
+            public_key: Some([3; 64]),
+            mtu: 1400,
+        });
+        let result = client.handle(RakClientInput::Datagram(reply, addr, SystemTime::now()));
+
+        assert!(
+            matches!(result, Err(RakClientError::SecurityUnsupported)),
+            "got {result:?}"
+        );
+        assert!(!client.is_connecting());
     }
 
     #[test]

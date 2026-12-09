@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 pub struct OpenConnectionReply1 {
     pub guid: u64,
     pub cookie: Option<i32>,
+    pub public_key: Option<[u8; 64]>,
     pub mtu: u16,
 }
 
@@ -21,6 +22,9 @@ impl RakCodec for OpenConnectionReply1 {
             Some(cookie) => {
                 writer.write_u8(1)?;
                 writer.write_i32::<BigEndian>(cookie)?;
+                if let Some(key) = &self.public_key {
+                    writer.write_all(key)?;
+                }
             }
             None => writer.write_u8(0)?,
         }
@@ -51,9 +55,22 @@ impl RakCodec for OpenConnectionReply1 {
         } else {
             None
         };
-        let mtu = reader.read_u16::<BigEndian>()?;
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest)?;
+        let (public_key, mut rest) = match rest.split_first_chunk::<64>() {
+            Some((key, after)) if cookie.is_some() && after.len() >= size_of::<u16>() => {
+                (Some(*key), after)
+            }
+            _ => (None, rest.as_slice()),
+        };
+        let mtu = rest.read_u16::<BigEndian>()?;
 
-        Ok(Self { guid, cookie, mtu })
+        Ok(Self {
+            guid,
+            cookie,
+            public_key,
+            mtu,
+        })
     }
 
     fn size_hint(&self) -> usize {
@@ -62,7 +79,7 @@ impl RakCodec for OpenConnectionReply1 {
             + size_of::<u64>()
             + size_of::<u8>()
             + if self.cookie.is_some() {
-                size_of::<i32>()
+                size_of::<i32>() + self.public_key.map_or(0, |key| key.len())
             } else {
                 0
             }
