@@ -153,15 +153,10 @@ impl RakSession {
         )
     }
 
-    pub async fn recv<T>(&mut self) -> Result<T, RakSessionError>
-    where
-        Bytes: Into<T>,
-    {
-        self.buf_rx
-            .recv()
-            .await
-            .map(Into::into)
-            .ok_or(RakSessionError::Closed)
+    /// Waits for the next message. Returns `Closed` once the session has closed and every
+    /// message has been read.
+    pub async fn recv(&mut self) -> Result<Bytes, RakSessionError> {
+        self.buf_rx.recv().await.ok_or(RakSessionError::Closed)
     }
 
     /// Waits for the outcome of the next message sent with a receipt id. Returns `None` once the

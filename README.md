@@ -51,7 +51,7 @@ bevy-raknet = "0.1"     # Bevy plugins
     loop {
         let mut session = server.accept().await?;
         tokio::spawn(async move {
-            while let Ok(packet) = session.recv::<Bytes>().await {
+            while let Ok(packet) = session.recv().await {
                 let _ = session
                     .send(packet, RakReliability::ReliableOrdered, RakPriority::Immediate)
                     .await;

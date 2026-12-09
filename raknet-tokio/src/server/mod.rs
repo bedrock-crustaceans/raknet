@@ -364,7 +364,7 @@ mod tests {
 
         drop(server_session);
 
-        let observed = timeout(Duration::from_secs(10), client_session.recv::<Bytes>()).await;
+        let observed = timeout(Duration::from_secs(10), client_session.recv()).await;
         assert!(
             matches!(observed, Ok(Err(_))),
             "the peer never saw the disconnect"
