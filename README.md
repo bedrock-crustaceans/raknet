@@ -35,14 +35,14 @@ A RakNet transport library written in Rust.
     ```rust
     let mut server = RakServer::new(addr, |config| {
         config.guid = 123456789;
-        config.message = Box::new(*b"my server message");
+        config.message = Bytes::from_static(b"my server message");
     });
     server.start().await?;
     
     loop {
         let mut session = server.accept().await?;
         tokio::spawn(async move {
-            while let Ok(packet) = session.recv::<Box<[u8]>>().await {
+            while let Ok(packet) = session.recv::<Bytes>().await {
                 let _ = session
                     .send(packet, RakReliability::ReliableOrdered, RakPriority::Immediate)
                     .await;

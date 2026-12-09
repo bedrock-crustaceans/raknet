@@ -559,6 +559,10 @@ impl RakSession {
                 "closing session with {}, queued outbound bytes would exceed max_outbound_bytes",
                 self.addr
             );
+            if let Some(id) = options.receipt {
+                self.output
+                    .push_back(RakSessionOutput::Receipt(RakReceipt::Lost(id)));
+            }
             self.disconnect(true, RakDisconnectReason::OutboundBytesExceeded, now)?;
             return Ok(());
         }
@@ -672,6 +676,7 @@ impl RakSession {
     fn nothing_left_to_send(&self) -> bool {
         self.queue.is_empty()
             && self.outbound_cache.is_empty()
+            && self.receipts_unreliable.is_empty()
             && self.outbound_queue.iter().all(VecDeque::is_empty)
     }
 
@@ -1635,8 +1640,16 @@ impl RakSession {
                     .drain()
                     .flat_map(|(_, (_, ids))| ids),
             )
+            .chain(
+                self.outbound_queue
+                    .iter()
+                    .flatten()
+                    .filter(|f| !f.reliability.is_reliable())
+                    .filter_map(|f| f.receipt),
+            )
             .collect();
         lost.sort_unstable();
+        lost.dedup();
         for id in lost {
             self.output
                 .push_back(RakSessionOutput::Receipt(RakReceipt::Lost(id)));
@@ -3232,6 +3245,23 @@ mod tests {
         assert!(stats.bytes_resent > 0);
         assert!(stats.packet_loss_total > 0.0);
         assert!(stats.packet_loss_last_second > 0.0);
+    }
+
+    #[test]
+    fn queued_unreliable_receipts_are_lost_when_the_session_closes() {
+        let mut a = session(1, 1);
+        let now = SystemTime::now();
+        a.handle(RakSessionInput::Send(
+            vec![0xFE, 1].into(),
+            RakSendOptions::new(RakReliability::Unreliable, RakPriority::Low).receipt(5),
+            now,
+        ))
+        .unwrap();
+
+        a.handle(RakSessionInput::DisconnectNow(now)).unwrap();
+
+        let got = receipts(&drain_outputs(&mut a));
+        assert_eq!(got.iter().filter(|r| **r == RakReceipt::Lost(5)).count(), 1);
     }
 
     #[test]

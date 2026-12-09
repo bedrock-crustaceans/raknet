@@ -12,7 +12,8 @@ pub struct RakSendOptions {
     pub channel: u8,
     /// An id reported back once the message is acknowledged or lost. Reliable messages are only
     /// lost if the session closes first; unreliable ones are lost when not acknowledged within the
-    /// retransmission timeout. Default `None`.
+    /// retransmission timeout. Reliable messages sharing an id are reported once, when all of them
+    /// are acknowledged, so give each message its own id to track it separately. Default `None`.
     pub receipt: Option<u32>,
 }
 

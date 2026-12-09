@@ -303,6 +303,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receipts_and_stats_reach_the_handle() {
+        let local = RakSessionIntl::new(
+            RakSessionId(5),
+            "127.0.0.1:1".parse().unwrap(),
+            0,
+            1492,
+            |_| {},
+        );
+        let mut peer = RakSessionIntl::new(
+            RakSessionId(6),
+            "127.0.0.1:2".parse().unwrap(),
+            1,
+            1492,
+            |_| {},
+        );
+        let (datagram_tx, mut datagram_rx) = unbounded_channel();
+        let (disconnect_tx, _disconnect_rx) = unbounded_channel();
+        let (mut session, input_tx) = RakSession::spawn(local, datagram_tx, disconnect_tx);
+
+        session
+            .send_with(
+                Bytes::from_static(&[0xFE, 1]),
+                RakSendOptions::new(RakReliability::Reliable, RakPriority::Immediate).receipt(9),
+            )
+            .await
+            .unwrap();
+
+        let (datagram, _) = tokio::time::timeout(Duration::from_secs(5), datagram_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let now = SystemTime::now();
+        peer.handle(RakSessionInput::Datagram(datagram, now))
+            .unwrap();
+        peer.tick(now).unwrap();
+        while let Some(out) = peer.poll() {
+            if let RakSessionOutput::Datagram(buf, _) = out {
+                input_tx
+                    .send(RakSessionInput::Datagram(buf, now))
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let receipt = tokio::time::timeout(Duration::from_secs(5), session.recv_receipt()).await;
+        assert_eq!(receipt, Ok(Some(RakReceipt::Acked(9))));
+
+        let stats = session.stats().await.unwrap();
+        assert_eq!(stats.messages_sent, 1);
+        assert!(stats.bytes_sent > 0);
+        assert!(stats.bytes_received > 0);
+    }
+
+    #[tokio::test]
     async fn a_session_whose_packets_are_never_read_is_closed() {
         let local = RakSessionIntl::new(
             RakSessionId(7),

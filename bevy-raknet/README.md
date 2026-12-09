@@ -126,6 +126,35 @@ from `0x86` up.
 
 The `unchecked` feature adds `send_unchecked`, which skips the reserved id check.
 
+## Sending options
+
+`send` uses ordering channel 0. `send_with` takes a `RakSendOptions` for the rest:
+
+```rust no_run
+# use bevy_raknet::prelude::*;
+# fn send(client: &mut RakClient) -> Result<(), RakSessionError> {
+let options = RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::High)
+    .channel(3)
+    .receipt(42);
+client.send_with(vec![0x86, 1], options)?;
+# Ok(())
+# }
+```
+
+- Ordered and sequenced messages are ordered independently on each of the 32 channels. Nothing
+  picks a channel for you.
+- A message sent with a receipt id produces a `Receipt` event, `RakReceipt::Acked(42)` once the
+  peer acknowledged it or `RakReceipt::Lost(42)` if it was not delivered.
+
+## Connections
+
+- `RakServerConfig::password` and `RakClientConfig::password` must match, or the connect fails
+  with `RakClientError::InvalidPassword`.
+- `RakServer::block` bans an IP; its connection attempts fail with
+  `RakClientError::ConnectionBanned`.
+- `unreliable_timeout` on either config drops unreliable messages that waited too long to be sent.
+- `stats` returns a session's traffic, packet loss and ping.
+
 ## Examples
 
 ```bash

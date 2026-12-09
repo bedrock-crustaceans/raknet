@@ -330,11 +330,9 @@ fn server_disconnect_reaches_client() {
 }
 
 #[test]
-fn connecting_to_a_closed_port_reports_failure() {
-    let closed = std::net::UdpSocket::bind(LOOPBACK)
-        .unwrap()
-        .local_addr()
-        .unwrap();
+fn connecting_to_a_silent_port_reports_failure() {
+    let silent = std::net::UdpSocket::bind(LOOPBACK).unwrap();
+    let silent_addr = silent.local_addr().unwrap();
 
     let mut client = App::new();
     client
@@ -351,7 +349,7 @@ fn connecting_to_a_closed_port_reports_failure() {
     client
         .world_mut()
         .resource_mut::<RakClient>()
-        .connect(closed)
+        .connect(silent_addr)
         .unwrap();
 
     let start = Instant::now();
