@@ -5,6 +5,7 @@ pub mod input;
 pub mod output;
 mod ranges;
 pub mod state;
+pub mod stats;
 
 use crate::protocol::codec::{RakCodec, RakCodecHelper};
 use crate::protocol::packets::ack::Ack;
@@ -18,6 +19,7 @@ use crate::session::congestion_controller::{RakCongestionController, RakCongesti
 use crate::session::error::RakSessionError;
 use crate::session::input::RakSessionInput;
 use crate::session::output::{RakDisconnectReason, RakReceipt, RakSessionOutput};
+use crate::session::stats::{RakSessionStats, Stats};
 use crate::types::priority::RakPriority;
 use crate::types::reliability::RakReliability;
 use crate::types::send::RakSendOptions;
@@ -110,6 +112,9 @@ pub struct RakSession {
     inbound_stall: Option<(SystemTime, u64)>,
 
     output: VecDeque<RakSessionOutput>,
+
+    stats: Stats,
+    clock: SystemTime,
 }
 
 /// [`RakSession`] in a serializable form, so a session can be moved to another process
@@ -320,6 +325,9 @@ impl RakSession {
             inbound_stall: None,
 
             output: VecDeque::new(),
+
+            stats: Stats::default(),
+            clock: at(snapshot.last_tick_ms),
         })
     }
 }
@@ -363,10 +371,12 @@ impl Sans for RakSession {
         if matches!(self.state, RakSessionState::Disconnected) {
             return Err(RakSessionError::Closed);
         }
+        self.clock = msg.time();
 
         match msg {
             RakSessionInput::Datagram(buf, now) => {
                 self.last_recv = now;
+                self.stats.received(now, buf.len());
 
                 let Some(&b) = buf.first() else {
                     return Ok(());
@@ -477,6 +487,9 @@ impl RakSession {
             inbound_stall: None,
 
             output: VecDeque::new(),
+
+            stats: Stats::default(),
+            clock: now,
         }
     }
 
@@ -494,6 +507,12 @@ impl RakSession {
 
     pub fn outbound_bytes(&self) -> usize {
         self.outbound_bytes
+    }
+
+    /// Traffic and latency figures, with per-second values measured up to `now`.
+    pub fn stats(&self, now: SystemTime) -> RakSessionStats {
+        let queued_frames = self.outbound_queue.iter().map(VecDeque::len).sum();
+        self.stats.snapshot(now, queued_frames, self.outbound_bytes)
     }
 
     pub fn send_capacity(&self) -> usize {
@@ -546,6 +565,7 @@ impl RakSession {
         let mut frame = Frame::new(options.reliability, buf);
         frame.order_channel = options.channel;
         frame.receipt = options.receipt;
+        self.stats.message_sent(now);
         self.send_frame(frame, options.priority, now)?;
         Ok(())
     }
@@ -756,6 +776,7 @@ impl RakSession {
             self.outbound_bytes = self.outbound_bytes.saturating_sub(set.size_hint());
             self.lose_unreliable_receipts(seq);
             set.frames.retain(|f| f.reliability.is_reliable());
+            self.stats.resent(now, set.size_hint());
             set.sequence = self.outbound_seq;
             self.outbound_seq = u24::add(self.outbound_seq, 1);
             self.congestion_controller.resent_as(seq, set.sequence);
@@ -890,10 +911,13 @@ impl RakSession {
     ) -> Result<(), RakSessionError> {
         let buf = frameset.serialized()?;
 
+        self.stats.frames_sent(now, frameset.size_hint());
         match immediate {
-            true => self
-                .output
-                .push_back(RakSessionOutput::Datagram(buf, self.addr)),
+            true => {
+                self.stats.sent(now, buf.len());
+                self.output
+                    .push_back(RakSessionOutput::Datagram(buf, self.addr));
+            }
             false => {
                 self.queue.push_back((buf, self.addr));
             }
@@ -929,6 +953,7 @@ impl RakSession {
 
     fn flush(&mut self) {
         for (buf, addr) in self.queue.drain(..) {
+            self.stats.sent(self.clock, buf.len());
             self.output.push_back(RakSessionOutput::Datagram(buf, addr));
         }
     }
@@ -1083,11 +1108,13 @@ impl RakSession {
                 true => {
                     self.congestion_controller
                         .lost(set.sequence, set.size_hint());
-                    let reliable = set
+                    let reliable: Vec<Frame> = set
                         .frames
                         .into_iter()
                         .filter(|f| f.reliability.is_reliable())
                         .collect();
+                    self.stats
+                        .resent(now, reliable.iter().map(Frame::size_hint).sum());
                     self.queue_frames(reliable, RakPriority::Immediate, now)?;
                     self.congestion_controller.nacked(self.bandwidth_limited);
                 }
@@ -1484,7 +1511,10 @@ impl RakSession {
             packet_id::CONNECTED_PING => self.handle_connected_ping(&mut cursor, now)?,
             packet_id::CONNECTED_PONG => self.handle_connected_pong(&mut cursor, now)?,
             packet_id::DISCONNECT => self.handle_disconnect(&mut cursor, now)?,
-            _ => self.output.push_back(RakSessionOutput::Packet(buf)),
+            _ => {
+                self.stats.message_received(now);
+                self.output.push_back(RakSessionOutput::Packet(buf));
+            }
         };
         Ok(())
     }
@@ -1517,6 +1547,11 @@ impl RakSession {
         now: SystemTime,
     ) -> Result<(), RakSessionError> {
         let pong = ConnectedPong::deserialize(buf)?;
+
+        if let Ok(rtt) = now.duration_since(UNIX_EPOCH + Duration::from_millis(pong.ping_timestamp))
+        {
+            self.stats.ping(rtt);
+        }
 
         if UNIX_EPOCH + Duration::from_millis(pong.ping_timestamp) >= self.last_ping {
             self.last_pong = now;
@@ -3132,6 +3167,71 @@ mod tests {
         a.tick(t0 + Duration::from_millis(50)).unwrap();
 
         assert_eq!(frames_of(&datagrams_of(&drain_outputs(&mut a))).len(), 1);
+    }
+
+    #[test]
+    fn stats_count_traffic_messages_and_ping() {
+        let mut a = session(1, 1);
+        let mut b = session(2, 2);
+        let t0 = SystemTime::now();
+
+        for byte in 0..3u8 {
+            a.handle(RakSessionInput::Send(
+                vec![0xFE, byte].into(),
+                RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::Immediate),
+                t0,
+            ))
+            .unwrap();
+        }
+        deliver(&mut a, &mut b, t0);
+        assert_eq!(packets(&mut b).len(), 3);
+
+        let ping_at = t0 + Duration::from_millis(2100);
+        a.handle(RakSessionInput::Update(ping_at)).unwrap();
+        deliver(&mut a, &mut b, ping_at);
+        b.tick(ping_at).unwrap();
+        deliver(&mut b, &mut a, ping_at + Duration::from_millis(40));
+
+        let sent = a.stats(t0);
+        assert_eq!(sent.messages_sent_per_second, 3);
+        assert!(sent.bytes_sent_per_second > 0);
+
+        let later = a.stats(ping_at + Duration::from_millis(40));
+        assert_eq!(later.messages_sent, 4);
+        assert_eq!(later.messages_sent_per_second, 1);
+        let ping = later.ping.unwrap();
+        assert!(
+            (Duration::from_millis(40)..Duration::from_millis(41)).contains(&ping),
+            "{ping:?}"
+        );
+        assert_eq!(later.average_ping, Some(ping));
+        assert_eq!(later.lowest_ping, Some(ping));
+
+        let received = b.stats(t0);
+        assert_eq!(received.messages_received, 3);
+        assert!(received.bytes_received_per_second > 0);
+        assert!(received.bytes_received > received.bytes_received_per_second);
+    }
+
+    #[test]
+    fn resends_count_as_packet_loss() {
+        let mut a = session(1, 1);
+        let t0 = SystemTime::now();
+        a.handle(RakSessionInput::Send(
+            vec![0xFE, 1].into(),
+            RakSendOptions::new(RakReliability::Reliable, RakPriority::Immediate),
+            t0,
+        ))
+        .unwrap();
+        drain_outputs(&mut a);
+
+        let resend_at = t0 + Duration::from_secs(5);
+        a.handle(RakSessionInput::Update(resend_at)).unwrap();
+
+        let stats = a.stats(resend_at);
+        assert!(stats.bytes_resent > 0);
+        assert!(stats.packet_loss_total > 0.0);
+        assert!(stats.packet_loss_last_second > 0.0);
     }
 
     #[test]

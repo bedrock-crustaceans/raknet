@@ -53,5 +53,6 @@ pub mod prelude {
     pub use raknet::prelude::{
         Bytes, RakClientConfig, RakClientError, RakDisconnectReason, RakPriority, RakReceipt,
         RakReliability, RakSendOptions, RakServerConfig, RakSessionError, RakSessionId,
+        RakSessionStats,
     };
 }

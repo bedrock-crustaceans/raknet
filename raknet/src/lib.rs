@@ -27,6 +27,7 @@ pub mod prelude {
         input::RakSessionInput,
         output::{RakDisconnectReason, RakReceipt, RakSessionOutput},
         state::RakSessionState,
+        stats::RakSessionStats,
     };
     pub use crate::types::*;
     pub use crate::util::constants;

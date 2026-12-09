@@ -20,3 +20,16 @@ pub enum RakSessionInput {
     /// Flush once, notify the peer and close immediately.
     DisconnectNow(SystemTime),
 }
+
+impl RakSessionInput {
+    pub(crate) fn time(&self) -> SystemTime {
+        match self {
+            RakSessionInput::Datagram(_, now) | RakSessionInput::Send(_, _, now) => *now,
+            #[cfg(feature = "unchecked")]
+            RakSessionInput::SendUnchecked(_, _, now) => *now,
+            RakSessionInput::Update(now)
+            | RakSessionInput::Disconnect(now)
+            | RakSessionInput::DisconnectNow(now) => *now,
+        }
+    }
+}

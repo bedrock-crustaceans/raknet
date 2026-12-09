@@ -1,5 +1,5 @@
 use raknet::prelude::Bytes;
-use raknet::prelude::{RakSendOptions, RakSessionError, RakSessionSnapshot};
+use raknet::prelude::{RakSendOptions, RakSessionError, RakSessionSnapshot, RakSessionStats};
 use tokio::sync::oneshot::Sender;
 
 pub enum RakSessionMsg {
@@ -10,4 +10,5 @@ pub enum RakSessionMsg {
     IsClosed(Sender<bool>),
     /// Capture the session's protocol state, leaving the live task running.
     Snapshot(Sender<RakSessionSnapshot>),
+    Stats(Sender<RakSessionStats>),
 }

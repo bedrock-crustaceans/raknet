@@ -279,6 +279,13 @@ impl RakServer {
         self.sessions.get(&id).map(RakSessionIntl::max_message_len)
     }
 
+    /// Traffic and latency figures for session `id`.
+    pub fn stats(&self, id: RakSessionId) -> Option<RakSessionStats> {
+        self.sessions
+            .get(&id)
+            .map(|session| session.stats(SystemTime::now()))
+    }
+
     /// How long until a session next needs [`update`](Self::update). `None` when there are
     /// no sessions. Calling `update` earlier is always fine.
     pub fn next_timeout(&self) -> Option<Duration> {

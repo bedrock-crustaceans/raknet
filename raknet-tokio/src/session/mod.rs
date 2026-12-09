@@ -78,6 +78,9 @@ impl RakSession {
                             RakSessionMsg::Snapshot(sender) => {
                                 let _ = sender.send(session.snapshot());
                             },
+                            RakSessionMsg::Stats(sender) => {
+                                let _ = sender.send(session.stats(SystemTime::now()));
+                            },
                         }
                         } else {
                             handle_dropped = true;
@@ -245,6 +248,15 @@ impl RakSession {
         let (tx, rx) = oneshot::channel();
         self.msg_tx
             .send(RakSessionMsg::Snapshot(tx))
+            .map_err(|_| RakSessionError::Closed)?;
+        rx.await.map_err(|_| RakSessionError::Closed)
+    }
+
+    /// Traffic and latency figures for this session.
+    pub async fn stats(&self) -> Result<RakSessionStats, RakSessionError> {
+        let (tx, rx) = oneshot::channel();
+        self.msg_tx
+            .send(RakSessionMsg::Stats(tx))
             .map_err(|_| RakSessionError::Closed)?;
         rx.await.map_err(|_| RakSessionError::Closed)
     }

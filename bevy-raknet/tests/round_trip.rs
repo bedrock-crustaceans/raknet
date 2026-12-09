@@ -149,6 +149,11 @@ fn connects_and_echoes() {
         echoed.is_some()
     });
     assert_eq!(echoed.as_deref(), Some(&[MESSAGE, b'h', b'i'][..]));
+
+    let stats = client.world().resource::<RakClient>().stats().unwrap();
+    assert!(stats.messages_sent >= 1);
+    assert!(stats.messages_received >= 1);
+    assert!(stats.bytes_received > 0);
 }
 
 #[test]

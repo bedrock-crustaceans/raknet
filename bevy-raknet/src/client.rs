@@ -189,6 +189,13 @@ impl RakClient {
         self.session.as_ref().map(RakSessionIntl::max_message_len)
     }
 
+    /// Traffic and latency figures for the open session.
+    pub fn stats(&self) -> Option<RakSessionStats> {
+        self.session
+            .as_ref()
+            .map(|session| session.stats(SystemTime::now()))
+    }
+
     /// Queues a message on the open session, on ordering channel `0`. Its first byte is its id, and ids
     /// `0x00..=0x85` are reserved for RakNet.
     pub fn send<T>(
