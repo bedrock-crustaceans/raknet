@@ -23,7 +23,9 @@ use crate::session::stats::{RakSessionStats, Stats};
 use crate::types::priority::RakPriority;
 use crate::types::reliability::RakReliability;
 use crate::types::send::RakSendOptions;
-use crate::util::constants::{DGRAM_HEADER_SIZE, DGRAM_MTU_OVERHEAD, UDP_HEADER_SIZE};
+use crate::util::constants::{
+    DGRAM_HEADER_SIZE, DGRAM_MTU_OVERHEAD, MAX_MTU_SIZE, MIN_MTU_SIZE, UDP_HEADER_SIZE,
+};
 use crate::util::socket_addr::get_overhead;
 use crate::util::{flags, packet_id, u24};
 use bytes::Bytes;
@@ -95,6 +97,7 @@ pub struct RakSession {
 
     receipts_reliable: HashMap<u32, u32>,
     receipts_unreliable: HashMap<u32, (SystemTime, Vec<u32>)>,
+    unreliable_in_flight: HashMap<u32, usize>,
 
     inbound_seq: u32,
     inbound_rel_base: u32,
@@ -308,6 +311,7 @@ impl RakSession {
                 .into_iter()
                 .map(|(seq, deadline, ids)| (seq, (at(deadline), ids)))
                 .collect(),
+            unreliable_in_flight: HashMap::new(),
 
             inbound_seq: snapshot.inbound_seq,
             inbound_rel_base: snapshot.inbound_rel_base,
@@ -333,6 +337,14 @@ impl RakSession {
 
 fn payload_bytes<K>(map: &HashMap<K, HashMap<u32, Frame>>) -> usize {
     map.values().flat_map(HashMap::values).map(frame_cost).sum()
+}
+
+fn split_reliability(reliability: RakReliability) -> RakReliability {
+    match reliability {
+        RakReliability::Unreliable => RakReliability::Reliable,
+        RakReliability::UnreliableSequenced => RakReliability::ReliableSequenced,
+        val => val,
+    }
 }
 
 fn frame_cost(frame: &Frame) -> usize {
@@ -425,7 +437,7 @@ impl RakSession {
     where
         F: FnOnce(&mut RakSessionConfig),
     {
-        let mtu = mtu - UDP_HEADER_SIZE - get_overhead(&addr);
+        let mtu = mtu.clamp(MIN_MTU_SIZE, MAX_MTU_SIZE) - UDP_HEADER_SIZE - get_overhead(&addr);
         let mut config = RakSessionConfig::default();
         conf(&mut config);
 
@@ -470,6 +482,7 @@ impl RakSession {
 
             receipts_reliable: HashMap::new(),
             receipts_unreliable: HashMap::new(),
+            unreliable_in_flight: HashMap::new(),
 
             inbound_seq: 0,
             inbound_rel_base: 0,
@@ -553,7 +566,12 @@ impl RakSession {
         if buf.len() > self.max_message_len() {
             return Err(RakSessionError::MessageSizeExceeded(buf.len()));
         }
-        if self.outbound_bytes + buf.len() > self.config.max_outbound_bytes as usize {
+        let mut frame = Frame::new(options.reliability, buf);
+        frame.order_channel = options.channel;
+        frame.receipt = options.receipt;
+        if self.outbound_bytes + self.outbound_cost(&frame)
+            > self.config.max_outbound_bytes as usize
+        {
             debug!(
                 "closing session with {}, queued outbound bytes would exceed max_outbound_bytes",
                 self.addr
@@ -565,9 +583,6 @@ impl RakSession {
             self.disconnect(true, RakDisconnectReason::OutboundBytesExceeded, now)?;
             return Ok(());
         }
-        let mut frame = Frame::new(options.reliability, buf);
-        frame.order_channel = options.channel;
-        frame.receipt = options.receipt;
         self.stats.message_sent(now);
         self.send_frame(frame, options.priority, now)?;
         Ok(())
@@ -962,6 +977,14 @@ impl RakSession {
                 .push((Reverse(resend), frameset.sequence));
             self.outbound_bytes += frameset.size_hint();
             self.outbound_cache.insert(frameset.sequence, frameset);
+        } else {
+            if self.unreliable_in_flight.len() >= DATAGRAM_WINDOW {
+                let newest = frameset.sequence;
+                self.unreliable_in_flight
+                    .retain(|&seq, _| u24::distance(seq, newest) < DATAGRAM_WINDOW as i32);
+            }
+            self.unreliable_in_flight
+                .insert(frameset.sequence, frameset.size_hint());
         }
         Ok(())
     }
@@ -971,6 +994,21 @@ impl RakSession {
             self.stats.sent(self.clock, buf.len());
             self.output.push_back(RakSessionOutput::Datagram(buf, addr));
         }
+    }
+
+    fn outbound_cost(&self, frame: &Frame) -> usize {
+        let max_size = (self.mtu - DGRAM_MTU_OVERHEAD) as usize;
+        let mut header = Frame::new(frame.reliability, Bytes::new());
+        header.order_channel = frame.order_channel;
+        let fragments = match frame.size_hint() > max_size {
+            true => {
+                header.reliability = split_reliability(frame.reliability);
+                header.split_size = 2;
+                frame.payload.len().div_ceil(max_size)
+            }
+            false => 1,
+        };
+        frame.payload.len() + fragments * (header.size_hint() + DGRAM_HEADER_SIZE as usize)
     }
 
     fn send_frame(
@@ -989,11 +1027,7 @@ impl RakSession {
         let mut split_id = 0;
 
         let payloads = if frame.size_hint() > max_size {
-            reliability = match reliability {
-                RakReliability::Unreliable => RakReliability::Reliable,
-                RakReliability::UnreliableSequenced => RakReliability::ReliableSequenced,
-                val => val,
-            };
+            reliability = split_reliability(reliability);
             split_id = self.outbound_spl;
             self.outbound_spl = self.outbound_spl.wrapping_add(1);
 
@@ -1105,8 +1139,15 @@ impl RakSession {
 
         for seq in ack.sequences {
             match ack.is_nack {
-                true => self.lose_unreliable_receipts(seq),
+                true => {
+                    self.unreliable_in_flight.remove(&seq);
+                    self.lose_unreliable_receipts(seq);
+                }
                 false => {
+                    if let Some(size) = self.unreliable_in_flight.remove(&seq) {
+                        self.congestion_controller
+                            .grow(seq, size, self.bandwidth_limited);
+                    }
                     if let Some((_, ids)) = self.receipts_unreliable.remove(&seq) {
                         for id in ids {
                             self.output
@@ -1695,7 +1736,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
         let send = |session: &mut RakSession, buf: &[u8]| {
@@ -1727,7 +1768,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
         let send = |session: &mut RakSession, buf: &[u8]| {
@@ -1752,7 +1793,7 @@ mod tests {
             RakSessionId(42),
             "127.0.0.1:19132".parse().unwrap(),
             0xDEAD_BEEF,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -1800,7 +1841,7 @@ mod tests {
             RakSessionId(1),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -1819,7 +1860,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -1835,7 +1876,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -1851,7 +1892,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |conf| conf.max_queued_bytes = 4,
         );
 
@@ -1864,7 +1905,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |conf| conf.ordering_channels = 4,
         );
 
@@ -1885,7 +1926,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
         let send = |session: &mut RakSession, channel: u8| {
@@ -1916,7 +1957,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -1946,7 +1987,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
         let before = session.send_capacity();
@@ -1968,7 +2009,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -1988,7 +2029,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |conf| conf.max_queued_bytes = 4,
         );
 
@@ -2011,7 +2052,7 @@ mod tests {
             RakSessionId(0),
             "127.0.0.1:19132".parse().unwrap(),
             0,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         );
 
@@ -2036,7 +2077,7 @@ mod tests {
             RakSessionId(id),
             SocketAddr::from(([127, 0, 0, 1], port)),
             id,
-            crate::util::constants::MAX_MTU_SIZE,
+            MAX_MTU_SIZE,
             |_| {},
         )
     }
@@ -3332,12 +3373,83 @@ mod tests {
     }
 
     #[test]
+    fn out_of_range_mtus_are_clamped() {
+        let addr: SocketAddr = "[::1]:1".parse().unwrap();
+        let small = RakSession::new(RakSessionId(0), addr, 0, 0, |_| {});
+        let large = RakSession::new(RakSessionId(0), addr, 0, u16::MAX, |_| {});
+        let min = RakSession::new(RakSessionId(0), addr, 0, MIN_MTU_SIZE, |_| {});
+        let max = RakSession::new(RakSessionId(0), addr, 0, MAX_MTU_SIZE, |_| {});
+
+        assert_eq!(small.max_message_len(), min.max_message_len());
+        assert_eq!(large.max_message_len(), max.max_message_len());
+    }
+
+    #[test]
     fn receipt_reliabilities_on_the_wire_read_as_their_base() {
         assert_eq!(RakReliability::try_from(5), Ok(RakReliability::Unreliable));
         assert_eq!(RakReliability::try_from(6), Ok(RakReliability::Reliable));
         assert_eq!(
             RakReliability::try_from(7),
             Ok(RakReliability::ReliableOrdered)
+        );
+    }
+
+    #[test]
+    fn acks_of_unreliable_datagrams_open_the_window() {
+        let mut a = session(1, 1);
+        let mut b = session(2, 2);
+        let mut now = SystemTime::now();
+        let mut payload = vec![0u8; 1024];
+        payload[0] = 0xFE;
+        let payload = Bytes::from(payload);
+        for _ in 0..300 {
+            a.handle(RakSessionInput::Send(
+                payload.clone(),
+                RakSendOptions::new(RakReliability::Unreliable, RakPriority::Normal),
+                now,
+            ))
+            .unwrap();
+        }
+
+        let mut delivered = 0;
+        for _ in 0..60 {
+            now += Duration::from_millis(10);
+            a.handle(RakSessionInput::Update(now)).unwrap();
+            deliver(&mut a, &mut b, now);
+            b.handle(RakSessionInput::Update(now)).unwrap();
+            while let Some(output) = b.poll() {
+                match output {
+                    RakSessionOutput::Packet(_) => delivered += 1,
+                    RakSessionOutput::Datagram(buf, _) => {
+                        a.handle(RakSessionInput::Datagram(buf, now)).unwrap()
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        assert_eq!(delivered, 300);
+    }
+
+    #[test]
+    fn frame_headers_count_against_max_outbound_bytes() {
+        let mut session = session(1, 1);
+        session.config.max_outbound_bytes = 10_000;
+        let mut payload = vec![0u8; 9_990];
+        payload[0] = 0xFE;
+
+        session
+            .handle(RakSessionInput::Send(
+                payload.into(),
+                RakSendOptions::new(RakReliability::Reliable, RakPriority::Normal),
+                SystemTime::now(),
+            ))
+            .unwrap();
+
+        assert!(session.outbound_bytes() <= 10_000);
+        assert_eq!(
+            disconnect_reason(&session),
+            Some(RakDisconnectReason::OutboundBytesExceeded)
         );
     }
 

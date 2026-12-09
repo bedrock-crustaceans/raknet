@@ -159,30 +159,34 @@ impl RakCongestionController {
                 self.sample_rtt(now, sent_at);
             }
 
-            if !bandwidth_limited {
-                return;
-            }
+            self.grow(seq, size, bandwidth_limited);
+        }
+    }
 
-            if self
-                .congestion_recovery_sequence
-                .is_some_and(|rec_seq| u24::distance(rec_seq, seq) > 0)
+    pub fn grow(&mut self, seq: u32, size: usize, bandwidth_limited: bool) {
+        if !bandwidth_limited {
+            return;
+        }
+
+        if self
+            .congestion_recovery_sequence
+            .is_some_and(|rec_seq| u24::distance(rec_seq, seq) > 0)
+        {
+            self.congestion_recovery_sequence = None;
+        }
+
+        if self.slow_start() {
+            self.congestion_window += self.mtu as f64;
+
+            if self.congestion_window > self.slow_start_threshold
+                && self.slow_start_threshold != 0.0
             {
-                self.congestion_recovery_sequence = None;
+                self.congestion_window =
+                    self.slow_start_threshold + (self.mtu as f64).powi(2) / self.congestion_window;
             }
-
-            if self.slow_start() {
-                self.congestion_window += self.mtu as f64;
-
-                if self.congestion_window > self.slow_start_threshold
-                    && self.slow_start_threshold != 0.0
-                {
-                    self.congestion_window = self.slow_start_threshold
-                        + (self.mtu as f64).powi(2) / self.congestion_window;
-                }
-            } else {
-                self.congestion_window +=
-                    size as f64 * (self.mtu as f64).powi(2) / self.congestion_window.powi(2);
-            }
+        } else {
+            self.congestion_window +=
+                size as f64 * (self.mtu as f64).powi(2) / self.congestion_window.powi(2);
         }
     }
 
