@@ -12,7 +12,7 @@ Early days: the API may still change between minor versions.
 
 ```toml
 [dependencies]
-bevy-raknet = { git = "https://github.com/bedrock-crustaceans/raknet", tag = "v0.1.0" }
+bevy-raknet = "0.1"
 bevy_app = "0.20"
 bevy_ecs = "0.20"
 ```

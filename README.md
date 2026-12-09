@@ -28,6 +28,15 @@ A RakNet transport library written in Rust.
 - **[`raknet-tokio`](raknet-tokio)** - an async tokio wrapper over the sans-io crate.
 - **[`bevy-raknet`](bevy-raknet)** - a Bevy plugin wrapping the sans-io crate directly.
 
+### Installation
+
+```toml
+[dependencies]
+raknet = "0.1"          # sans-io core
+raknet-tokio = "0.1"    # tokio client and server
+bevy-raknet = "0.1"     # Bevy plugins
+```
+
 ### Usage
 
 - tokio server:
