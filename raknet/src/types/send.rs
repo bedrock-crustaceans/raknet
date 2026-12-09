@@ -1,7 +1,7 @@
 use crate::types::{RakPriority, RakReliability};
 
 /// How a message is sent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RakSendOptions {
     /// The delivery guarantee.
     pub reliability: RakReliability,

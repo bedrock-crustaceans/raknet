@@ -219,7 +219,7 @@ impl RakServer {
         let now = SystemTime::now();
 
         for id in self.session_ids() {
-            let input = RakSessionInput::Send(buf.clone(), options.clone(), now);
+            let input = RakSessionInput::Send(buf.clone(), options, now);
             if let Err(e) = self.send_input(id, input, now) {
                 debug!("broadcast skipped session {id:?}: {e}");
             }

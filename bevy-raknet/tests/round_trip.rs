@@ -204,7 +204,7 @@ fn receipts_are_reported_on_both_sides() {
     client
         .world_mut()
         .resource_mut::<RakClient>()
-        .send_with(vec![MESSAGE, 1], options.clone().receipt(42))
+        .send_with(vec![MESSAGE, 1], options.receipt(42))
         .unwrap();
     server
         .world_mut()

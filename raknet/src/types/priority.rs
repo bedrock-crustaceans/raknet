@@ -1,4 +1,4 @@
-#[derive(Clone, Debug, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
 /// Queue a message is placed in; lower priorities are only sent when bandwidth remains after higher ones.
 pub enum RakPriority {
     /// Sent and flushed at once instead of waiting for the next flush.
