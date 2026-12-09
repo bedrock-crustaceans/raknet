@@ -15,6 +15,7 @@ pub const NEW_INCOMING_CONNECTION: u8 = 0x13;
 pub const NO_FREE_INCOMING_CONNECTIONS: u8 = 0x14;
 pub const DISCONNECT: u8 = 0x15;
 pub const CONNECTION_BANNED: u8 = 0x17;
+pub const INVALID_PASSWORD: u8 = 0x18;
 pub const INCOMPATIBLE_PROTOCOL: u8 = 0x19;
 pub const IP_RECENTLY_CONNECTED: u8 = 0x1a;
 pub const UNCONNECTED_PONG: u8 = 0x1C;

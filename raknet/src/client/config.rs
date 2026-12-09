@@ -1,4 +1,5 @@
 use crate::util::constants;
+use bytes::Bytes;
 use rand::random;
 use std::time::Duration;
 
@@ -21,6 +22,8 @@ pub struct RakClientConfig {
     pub conn_attempt_interval: Duration,
     /// Maximum handshake packets sent before the connect fails with `ConnectionFailed`. Default `10`.
     pub conn_attempt_max: usize,
+    /// Password sent with the connection request; a server expecting another one refuses with `InvalidPassword`. Default empty.
+    pub password: Bytes,
 }
 
 impl Default for RakClientConfig {
@@ -34,6 +37,7 @@ impl Default for RakClientConfig {
             conn_attempt_timeout: constants::CONNECTION_ATTEMPT_TIMEOUT,
             conn_attempt_interval: constants::CONNECTION_ATTEMPT_INTERVAL,
             conn_attempt_max: constants::CONNECTION_ATTEMPT_MAX,
+            password: Bytes::new(),
         }
     }
 }

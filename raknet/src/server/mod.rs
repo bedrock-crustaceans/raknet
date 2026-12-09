@@ -9,6 +9,7 @@ use crate::protocol::packets::connection_banned::ConnectionBanned;
 use crate::protocol::packets::connection_request::ConnectionRequest;
 use crate::protocol::packets::connection_request_accepted::ConnectionRequestAccepted;
 use crate::protocol::packets::incompatible_protocol::IncompatibleProtocol;
+use crate::protocol::packets::invalid_password::InvalidPassword;
 use crate::protocol::packets::ip_recently_connected::IpRecentlyConnected;
 use crate::protocol::packets::new_incoming_connection::NewIncomingConnection;
 use crate::protocol::packets::no_free_incoming_connections::NoFreeIncomingConnections;
@@ -412,6 +413,7 @@ impl RakServer {
         if let Entry::Occupied(mut entry) = self.session_pending.entry(addr) {
             let mut success = false;
             let mut closed = false;
+            let mut refused = false;
 
             let (_, session) = entry.get_mut();
 
@@ -426,12 +428,15 @@ impl RakServer {
                         if let Some(&b) = buf.first() {
                             let mut cursor = Cursor::new(buf.as_ref());
                             match b {
-                                packet_id::CONNECTION_REQUEST => Self::handle_connection_request(
-                                    session,
-                                    addr,
-                                    &mut cursor,
-                                    now,
-                                )?,
+                                packet_id::CONNECTION_REQUEST => {
+                                    refused |= !Self::handle_connection_request(
+                                        session,
+                                        &self.config,
+                                        addr,
+                                        &mut cursor,
+                                        now,
+                                    )?;
+                                }
                                 packet_id::NEW_INCOMING_CONNECTION => {
                                     Self::handle_new_incoming_connection(
                                         session,
@@ -456,7 +461,7 @@ impl RakServer {
                 }
             }
 
-            if closed {
+            if closed || refused {
                 debug!("pending connection from {} closed during handshake", addr);
 
                 entry.remove();
@@ -662,13 +667,25 @@ impl RakServer {
 
     fn handle_connection_request(
         session: &mut RakSession,
+        config: &RakServerConfig,
         addr: SocketAddr,
         buf: &mut Cursor<&[u8]>,
         now: SystemTime,
-    ) -> Result<(), RakServerError> {
+    ) -> Result<bool, RakServerError> {
         let request = ConnectionRequest::deserialize(buf)?;
 
         debug!("handling connection request from {}", addr);
+
+        if request.password != config.password {
+            debug!("refusing connection from {} with an invalid password", addr);
+            let refusal = InvalidPassword { guid: config.guid };
+            session.send_unchecked(
+                refusal.serialized()?,
+                RakSendOptions::new(RakReliability::Reliable, RakPriority::Immediate),
+                now,
+            )?;
+            return Ok(false);
+        }
 
         let accepted = ConnectionRequestAccepted {
             client_address: addr,
@@ -684,7 +701,7 @@ impl RakServer {
             now,
         )?;
 
-        Ok(())
+        Ok(true)
     }
 
     fn handle_new_incoming_connection(
@@ -1580,11 +1597,13 @@ mod tests {
             client_guid: 1,
             client_timestamp: 2,
             security: false,
+            password: Bytes::new(),
         };
         let mut buf = Vec::new();
         request.serialize(&mut buf).unwrap();
         RakServer::handle_connection_request(
             &mut session,
+            &RakServerConfig::default(),
             client_addr,
             &mut Cursor::new(&buf),
             now,

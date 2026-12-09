@@ -93,7 +93,7 @@ impl Sans for RakClient {
                         return Ok(());
                     }
 
-                    let mut success: Option<bool> = None;
+                    let mut outcome: Option<Result<(), RakClientError>> = None;
                     let mut session_closed = false;
                     match self.session.as_mut() {
                         Some(session) => {
@@ -115,13 +115,20 @@ impl Sans for RakClient {
                                                         &mut cursor,
                                                         now,
                                                     )?;
-                                                    success = Some(true);
+                                                    outcome = Some(Ok(()));
                                                 }
                                                 packet_id::CONNECTION_ATTEMPT_FAILED => {
                                                     session.handle(
                                                         RakSessionInput::DisconnectNow(now),
                                                     )?;
-                                                    success = Some(false);
+                                                    outcome = Some(Err(
+                                                        RakClientError::ConnectionAttemptFailed,
+                                                    ));
+                                                }
+                                                packet_id::INVALID_PASSWORD => {
+                                                    outcome =
+                                                        Some(Err(RakClientError::InvalidPassword));
+                                                    break;
                                                 }
                                                 _ => {
                                                     debug!(
@@ -140,22 +147,24 @@ impl Sans for RakClient {
                         None => self.output.push_back(RakClientOutput::SessionDatagram(buf)),
                     }
 
-                    if session_closed && success.is_none() {
+                    if session_closed && outcome.is_none() {
                         return Err(self.abort(RakClientError::ConnectionFailed));
                     }
 
-                    if let Some(succeeded) = success
-                        && let Some(session) = self.session.take()
-                    {
-                        match succeeded {
-                            true => self
-                                .output
-                                .push_back(RakClientOutput::SessionConnected(Box::new(session))),
-                            false => {
-                                debug!("connection attempt failed");
-                                return Err(self.abort(RakClientError::ConnectionAttemptFailed));
+                    match outcome {
+                        Some(Ok(())) => {
+                            if let Some(session) = self.session.take() {
+                                self.output
+                                    .push_back(RakClientOutput::SessionConnected(Box::new(
+                                        session,
+                                    )));
                             }
                         }
+                        Some(Err(e)) => {
+                            debug!("connection attempt failed: {e}");
+                            return Err(self.abort(e));
+                        }
+                        None => {}
                     }
                 }
                 RakClientState::Unconnected => {
@@ -444,6 +453,7 @@ impl RakClient {
             security: false,
             client_timestamp: now.duration_since(UNIX_EPOCH)?.as_millis() as u64,
             client_guid: self.config.guid,
+            password: self.config.password.clone(),
         };
 
         session.send_unchecked(

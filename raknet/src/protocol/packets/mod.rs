@@ -8,6 +8,7 @@ pub mod connection_request_accepted;
 pub mod disconnect;
 pub mod frame_set;
 pub mod incompatible_protocol;
+pub mod invalid_password;
 pub mod ip_recently_connected;
 pub mod new_incoming_connection;
 pub mod no_free_incoming_connections;

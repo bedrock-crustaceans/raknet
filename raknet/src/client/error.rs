@@ -37,6 +37,9 @@ pub enum RakClientError {
     #[error("Connection Banned")]
     /// The server has banned this address.
     ConnectionBanned,
+    #[error("Invalid Password")]
+    /// The server expects a different password.
+    InvalidPassword,
     #[error("No Free Incoming Connections")]
     /// The server is full.
     NoFreeIncomingConnections,

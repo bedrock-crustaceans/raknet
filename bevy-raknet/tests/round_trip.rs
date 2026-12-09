@@ -18,7 +18,7 @@ struct ClientLog(Vec<ClientSeen>);
 #[derive(Debug, PartialEq)]
 enum ClientSeen {
     Connected,
-    ConnectFailed,
+    ConnectFailed(String),
     Disconnected,
     Receipt(RakReceipt),
 }
@@ -30,7 +30,7 @@ fn record_server(mut events: MessageReader<RakServerEvent>, mut log: ResMut<Serv
 fn record_client(mut events: MessageReader<RakClientEvent>, mut log: ResMut<ClientLog>) {
     log.0.extend(events.read().map(|event| match event {
         RakClientEvent::Connected => ClientSeen::Connected,
-        RakClientEvent::ConnectFailed { .. } => ClientSeen::ConnectFailed,
+        RakClientEvent::ConnectFailed { error } => ClientSeen::ConnectFailed(error.to_string()),
         RakClientEvent::Disconnected { .. } => ClientSeen::Disconnected,
         RakClientEvent::Receipt(receipt) => ClientSeen::Receipt(*receipt),
     }));
@@ -48,18 +48,26 @@ fn echo(mut server: ResMut<RakServer>) {
 }
 
 fn server_app() -> App {
+    server_app_with(|_| {})
+}
+
+fn server_app_with(configure: impl FnOnce(&mut RakServerConfig)) -> App {
     let mut app = App::new();
     app.add_plugins(RakServerPlugin)
-        .insert_resource(RakServer::new(LOOPBACK, |_| {}).unwrap())
+        .insert_resource(RakServer::new(LOOPBACK, configure).unwrap())
         .init_resource::<ServerLog>()
         .add_systems(Update, (record_server, echo));
     app
 }
 
 fn client_app() -> App {
+    client_app_with(|_| {})
+}
+
+fn client_app_with(configure: impl FnOnce(&mut RakClientConfig)) -> App {
     let mut app = App::new();
     app.add_plugins(RakClientPlugin)
-        .insert_resource(RakClient::bind(LOOPBACK, |_| {}).unwrap())
+        .insert_resource(RakClient::bind(LOOPBACK, configure).unwrap())
         .init_resource::<ClientLog>()
         .add_systems(Update, record_client);
     app
@@ -218,6 +226,53 @@ fn receipts_are_reported_on_both_sides() {
     });
 }
 
+fn connect_with_passwords(
+    server_password: &'static [u8],
+    client_password: &'static [u8],
+) -> (App, App) {
+    let mut server =
+        server_app_with(|config| config.password = Bytes::from_static(server_password));
+    let mut client =
+        client_app_with(|config| config.password = Bytes::from_static(client_password));
+    let addr = server.world().resource::<RakServer>().local_addr().unwrap();
+    client
+        .world_mut()
+        .resource_mut::<RakClient>()
+        .connect(addr)
+        .unwrap();
+    tick_until(&mut server, &mut client, |_, client| {
+        client
+            .world()
+            .resource::<ClientLog>()
+            .0
+            .iter()
+            .any(|e| matches!(e, ClientSeen::Connected | ClientSeen::ConnectFailed(_)))
+    });
+    (server, client)
+}
+
+#[test]
+fn a_matching_password_connects() {
+    let (_, client) = connect_with_passwords(b"secret", b"secret");
+    assert_eq!(
+        client.world().resource::<ClientLog>().0,
+        vec![ClientSeen::Connected]
+    );
+}
+
+#[test]
+fn a_wrong_password_is_refused() {
+    let (server, client) = connect_with_passwords(b"secret", b"guess");
+    assert_eq!(
+        client.world().resource::<ClientLog>().0,
+        vec![ClientSeen::ConnectFailed(
+            RakClientError::InvalidPassword.to_string()
+        )]
+    );
+    assert!(server.world().resource::<ServerLog>().0.is_empty());
+    assert!(!client.world().resource::<RakClient>().is_connecting());
+}
+
 #[test]
 fn client_disconnect_reaches_server() {
     let (mut server, mut client) = connect();
@@ -299,7 +354,8 @@ fn connecting_to_a_closed_port_reports_failure() {
         .world()
         .resource::<ClientLog>()
         .0
-        .contains(&ClientSeen::ConnectFailed)
+        .iter()
+        .any(|e| matches!(e, ClientSeen::ConnectFailed(_)))
     {
         assert!(start.elapsed() < DEADLINE, "timed out");
         client.update();

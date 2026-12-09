@@ -39,6 +39,8 @@ pub struct RakServerConfig {
 
     /// Whether the handshake uses a per-address cookie, and requests with a wrong or missing cookie are ignored. Clients built with RakNet's security support expect a public key alongside the cookie and cannot connect when this is on. Default `false`.
     pub cookies: bool,
+    /// Password clients must send with their connection request, compared byte for byte; others are refused with an invalid password notice. Default empty.
+    pub password: Bytes,
     /// Whether the port the client says it dialled must equal the server's bound port, else the request is refused. Default `false`.
     pub require_dialled_port: bool,
 }
@@ -66,6 +68,7 @@ impl Default for RakServerConfig {
             block_duration: constants::BLOCK_DURATION,
 
             cookies: false,
+            password: Bytes::new(),
             require_dialled_port: false,
         }
     }
