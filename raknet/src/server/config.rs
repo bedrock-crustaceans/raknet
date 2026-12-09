@@ -39,6 +39,8 @@ pub struct RakServerConfig {
 
     /// Whether the handshake uses a per-address cookie, and requests with a wrong or missing cookie are ignored. Clients built with RakNet's security support expect a public key alongside the cookie and cannot connect when this is on. Default `false`.
     pub cookies: bool,
+    /// How long a session may go without hearing from the peer before it closes with `Timeout`. Default 15 s.
+    pub session_timeout: Duration,
     /// How long an unreliable message may wait in the send queue before it is dropped; `None` keeps it until sent. Default `None`.
     pub unreliable_timeout: Option<Duration>,
     /// Password clients must send with their connection request, compared byte for byte; others are refused with an invalid password notice. Default empty.
@@ -72,6 +74,7 @@ impl Default for RakServerConfig {
             cookies: false,
             password: Bytes::new(),
             unreliable_timeout: None,
+            session_timeout: constants::SESSION_TIMEOUT,
             require_dialled_port: false,
         }
     }

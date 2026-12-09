@@ -664,6 +664,7 @@ impl RakServer {
         let session = RakSession::new(id, addr, request.client, request.mtu, |conf| {
             conf.ordering_channels = self.config.max_ordering_channels;
             conf.unreliable_timeout = self.config.unreliable_timeout;
+            conf.timeout = self.config.session_timeout;
         });
 
         self.session_pending.insert(addr, (now, session));

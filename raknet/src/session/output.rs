@@ -32,7 +32,7 @@ pub enum RakReceipt {
 pub enum RakDisconnectReason {
     /// The local side asked to close (`Disconnect` once flushed or after `close_timeout`, or `DisconnectNow`).
     Requested,
-    /// No datagram for 15 s, a split never completed, or a reliable gap was never filled.
+    /// No datagram within `RakSessionConfig::timeout`, a split never completed, or a reliable gap was never filled.
     Timeout,
     /// The peer sent a disconnect notification.
     Remote,

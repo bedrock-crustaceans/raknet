@@ -450,6 +450,7 @@ impl RakClient {
         let mut session =
             RakSession::new(RakSessionId(0), addr, self.config.guid, self.mtu, |conf| {
                 conf.unreliable_timeout = self.config.unreliable_timeout;
+                conf.timeout = self.config.session_timeout;
             });
 
         let req = ConnectionRequest {

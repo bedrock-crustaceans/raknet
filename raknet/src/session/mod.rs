@@ -52,7 +52,6 @@ impl RakSessionId {
 const DATAGRAM_WINDOW: usize = 2048;
 const MAX_SPLIT_COUNT: u32 = 8192;
 const MAX_OUTBOUND_SPLIT_COUNT: usize = 512;
-const SESSION_TIMEOUT: Duration = Duration::from_millis(15000);
 
 enum ReliableArrival {
     New,
@@ -583,7 +582,7 @@ impl RakSession {
     }
 
     fn handle_timeout(&mut self, now: SystemTime) -> Result<(), RakSessionError> {
-        if now >= self.last_recv + SESSION_TIMEOUT {
+        if now >= self.last_recv + self.config.timeout {
             debug!(
                 "detected stale connection from {}, disconnecting...",
                 self.addr
@@ -639,7 +638,7 @@ impl RakSession {
 
         let mut next = min(
             self.last_ping + Duration::from_millis(2000),
-            self.last_recv + SESSION_TIMEOUT,
+            self.last_recv + self.config.timeout,
         );
         if self.config.autoflush {
             next = min(next, self.last_tick + self.config.autoflush_interval_ms);
@@ -691,7 +690,7 @@ impl RakSession {
         }
 
         let next = min(
-            min(deadline, self.last_recv + SESSION_TIMEOUT),
+            min(deadline, self.last_recv + self.config.timeout),
             now + self.config.autoflush_interval_ms,
         );
         let duration = next.duration_since(now).unwrap_or(Duration::ZERO);
@@ -702,12 +701,11 @@ impl RakSession {
 
     fn evict_stale_splits(&mut self, now: SystemTime) -> bool {
         let last = &self.inbound_spl_last;
+        let timeout = self.config.timeout;
         let mut freed = 0;
         let mut stale = false;
         self.inbound_spl_queue.retain(|split_id, fragments| {
-            let fresh = last
-                .get(split_id)
-                .is_some_and(|&at| now < at + SESSION_TIMEOUT);
+            let fresh = last.get(split_id).is_some_and(|&at| now < at + timeout);
             if !fresh {
                 freed += fragments.values().map(frame_cost).sum::<usize>();
                 stale = true;
@@ -1212,7 +1210,7 @@ impl RakSession {
     fn inbound_stalled(&mut self, now: SystemTime) -> bool {
         self.refresh_stall(now);
         self.inbound_stall
-            .is_some_and(|(since, _)| now >= since + SESSION_TIMEOUT)
+            .is_some_and(|(since, _)| now >= since + self.config.timeout)
     }
 
     fn handle_frame(&mut self, frame: Frame, now: SystemTime) -> Result<(), RakSessionError> {
@@ -1676,6 +1674,7 @@ mod tests {
     use super::*;
     use crate::protocol::packets::ack::MAX_ACK_ENTRIES;
     use crate::util::constants::RELIABLE_WINDOW;
+    use crate::util::constants::SESSION_TIMEOUT;
 
     #[test]
     fn sends_reject_empty_messages_and_reserved_ids() {
@@ -3262,6 +3261,21 @@ mod tests {
 
         let got = receipts(&drain_outputs(&mut a));
         assert_eq!(got.iter().filter(|r| **r == RakReceipt::Lost(5)).count(), 1);
+    }
+
+    #[test]
+    fn the_timeout_is_configurable() {
+        let mut a = session(1, 1);
+        a.config.timeout = Duration::from_secs(2);
+        let t0 = SystemTime::now();
+
+        a.handle(RakSessionInput::Update(t0 + Duration::from_millis(1900)))
+            .unwrap();
+        assert_eq!(disconnect_reason(&a), None);
+
+        a.handle(RakSessionInput::Update(t0 + Duration::from_millis(2100)))
+            .unwrap();
+        assert_eq!(disconnect_reason(&a), Some(RakDisconnectReason::Timeout));
     }
 
     #[test]

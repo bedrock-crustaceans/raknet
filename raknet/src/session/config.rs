@@ -1,6 +1,6 @@
 use crate::util::constants::{
     AUTOFLUSH, AUTOFLUSH_INTERVAL_MS, CLOSE_TIMEOUT, MAX_ORDERING_CHANNELS, MAX_QUEUED_BYTES,
-    RELIABLE_WINDOW,
+    RELIABLE_WINDOW, SESSION_TIMEOUT,
 };
 use std::time::Duration;
 
@@ -23,6 +23,8 @@ pub struct RakSessionConfig {
     pub close_timeout: Duration,
     /// How long an unreliable message may wait in the send queue before it is dropped; `None` keeps it until sent. Default `None`.
     pub unreliable_timeout: Option<Duration>,
+    /// How long the session may go without receiving a datagram, or wait on an incomplete split or reliable gap, before it closes with `Timeout`. Default 15 s.
+    pub timeout: Duration,
 }
 
 impl Default for RakSessionConfig {
@@ -36,6 +38,7 @@ impl Default for RakSessionConfig {
             reliable_window: RELIABLE_WINDOW,
             close_timeout: CLOSE_TIMEOUT,
             unreliable_timeout: None,
+            timeout: SESSION_TIMEOUT,
         }
     }
 }
