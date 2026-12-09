@@ -21,6 +21,8 @@ pub struct RakSessionConfig {
     pub reliable_window: i32,
     /// How long a graceful `Disconnect` may spend flushing pending data before the session closes anyway. Default 5 s.
     pub close_timeout: Duration,
+    /// How long an unreliable message may wait in the send queue before it is dropped; `None` keeps it until sent. Default `None`.
+    pub unreliable_timeout: Option<Duration>,
 }
 
 impl Default for RakSessionConfig {
@@ -33,6 +35,7 @@ impl Default for RakSessionConfig {
             max_outbound_bytes: MAX_QUEUED_BYTES,
             reliable_window: RELIABLE_WINDOW,
             close_timeout: CLOSE_TIMEOUT,
+            unreliable_timeout: None,
         }
     }
 }

@@ -447,7 +447,9 @@ impl RakClient {
         );
 
         let mut session =
-            RakSession::new(RakSessionId(0), addr, self.config.guid, self.mtu, |_| {});
+            RakSession::new(RakSessionId(0), addr, self.config.guid, self.mtu, |conf| {
+                conf.unreliable_timeout = self.config.unreliable_timeout;
+            });
 
         let req = ConnectionRequest {
             security: false,

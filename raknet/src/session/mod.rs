@@ -768,7 +768,32 @@ impl RakSession {
         Ok(())
     }
 
+    fn drop_stale_unreliable(&mut self, now: SystemTime) {
+        let Some(timeout) = self.config.unreliable_timeout else {
+            return;
+        };
+        let cutoff = millis_since(UNIX_EPOCH, now).saturating_sub(timeout.as_millis() as u64);
+        let mut dropped_bytes = 0;
+        let mut lost = Vec::new();
+        for queue in &mut self.outbound_queue {
+            queue.retain(|f| {
+                let stale = !f.reliability.is_reliable() && f.queued_ms < cutoff;
+                if stale {
+                    dropped_bytes += f.size_hint();
+                    lost.extend(f.receipt);
+                }
+                !stale
+            });
+        }
+        self.outbound_bytes = self.outbound_bytes.saturating_sub(dropped_bytes);
+        for id in lost {
+            self.output
+                .push_back(RakSessionOutput::Receipt(RakReceipt::Lost(id)));
+        }
+    }
+
     fn send_queue(&mut self, now: SystemTime) -> Result<(), RakSessionError> {
+        self.drop_stale_unreliable(now);
         let mut bandwidth = self.congestion_controller.transmission_bandwidth();
         let oldest_reliable = self.oldest_unacked_reliable();
         let window = self.reliable_window();
@@ -918,6 +943,7 @@ impl RakSession {
 
         let order_channel = frame.order_channel;
         let receipt = frame.receipt;
+        let queued_ms = millis_since(UNIX_EPOCH, now);
 
         let mut reliability = frame.reliability;
         let mut split_id = 0;
@@ -987,6 +1013,7 @@ impl RakSession {
                 split_id,
                 split_index: i as u32,
                 receipt,
+                queued_ms,
             })
             .collect();
 
@@ -3061,6 +3088,50 @@ mod tests {
             outputs.last(),
             Some(RakSessionOutput::Disconnected(..))
         ));
+    }
+
+    #[test]
+    fn unreliable_messages_past_the_timeout_are_dropped_before_sending() {
+        let mut a = session(1, 1);
+        a.config.unreliable_timeout = Some(Duration::from_millis(100));
+        let t0 = SystemTime::now();
+        let queue = |a: &mut RakSession, reliability, byte: u8, id: u32| {
+            a.handle(RakSessionInput::Send(
+                vec![0xFE, byte].into(),
+                RakSendOptions::new(reliability, RakPriority::Normal).receipt(id),
+                t0,
+            ))
+            .unwrap();
+        };
+        queue(&mut a, RakReliability::Unreliable, 1, 1);
+        queue(&mut a, RakReliability::Reliable, 2, 2);
+
+        a.tick(t0 + Duration::from_millis(200)).unwrap();
+        let outputs = drain_outputs(&mut a);
+
+        assert_eq!(receipts(&outputs), vec![RakReceipt::Lost(1)]);
+        let sent: Vec<Bytes> = frames_of(&datagrams_of(&outputs))
+            .into_iter()
+            .map(|f| f.payload)
+            .collect();
+        assert_eq!(sent, vec![Bytes::from_static(&[0xFE, 2])]);
+    }
+
+    #[test]
+    fn unreliable_messages_within_the_timeout_are_sent() {
+        let mut a = session(1, 1);
+        a.config.unreliable_timeout = Some(Duration::from_millis(100));
+        let t0 = SystemTime::now();
+        a.handle(RakSessionInput::Send(
+            vec![0xFE, 1].into(),
+            RakSendOptions::new(RakReliability::Unreliable, RakPriority::Normal),
+            t0,
+        ))
+        .unwrap();
+
+        a.tick(t0 + Duration::from_millis(50)).unwrap();
+
+        assert_eq!(frames_of(&datagrams_of(&drain_outputs(&mut a))).len(), 1);
     }
 
     #[test]

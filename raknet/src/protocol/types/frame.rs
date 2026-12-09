@@ -19,6 +19,8 @@ pub struct Frame {
     pub split_index: u32,
     /// Local receipt id, never written to the wire.
     pub receipt: Option<u32>,
+    /// When the frame was queued, in milliseconds since the Unix epoch. Never written to the wire.
+    pub queued_ms: u64,
 }
 
 impl Frame {
@@ -34,6 +36,7 @@ impl Frame {
             split_id: 0,
             split_index: 0,
             receipt: None,
+            queued_ms: 0,
         }
     }
 
@@ -123,6 +126,7 @@ impl RakCodec for Frame {
             split_id,
             split_index,
             receipt: None,
+            queued_ms: 0,
         })
     }
 
