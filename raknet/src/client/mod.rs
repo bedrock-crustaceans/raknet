@@ -68,6 +68,7 @@ impl Sans for RakClient {
                 let ping = UnconnectedPing {
                     timestamp: now.duration_since(UNIX_EPOCH)?.as_millis() as u64,
                     client: self.config.guid,
+                    open_connections_only: false,
                 };
 
                 self.output

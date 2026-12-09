@@ -2,6 +2,7 @@ use std::ops::RangeInclusive;
 
 pub const CONNECTED_PING: u8 = 0x00;
 pub const UNCONNECTED_PING: u8 = 0x01;
+pub const UNCONNECTED_PING_OPEN_CONNECTIONS: u8 = 0x02;
 pub const CONNECTED_PONG: u8 = 0x03;
 pub const OPEN_CONNECTION_REQUEST_1: u8 = 0x05;
 pub const OPEN_CONNECTION_REPLY_1: u8 = 0x06;

@@ -381,7 +381,9 @@ impl RakServer {
         if let Some(&id) = buf.first() {
             let mut cursor = Cursor::new(buf);
             match id {
-                packet_id::UNCONNECTED_PING => self.handle_unconnected_ping(&mut cursor, addr)?,
+                packet_id::UNCONNECTED_PING | packet_id::UNCONNECTED_PING_OPEN_CONNECTIONS => {
+                    self.handle_unconnected_ping(&mut cursor, addr)?
+                }
                 packet_id::OPEN_CONNECTION_REQUEST_1 => {
                     self.handle_open_connection_request_1(&mut cursor, addr, now)?
                 }
@@ -492,6 +494,9 @@ impl RakServer {
         addr: SocketAddr,
     ) -> Result<(), RakServerError> {
         let ping = UnconnectedPing::deserialize(cursor)?;
+        if ping.open_connections_only && self.session_map.len() >= self.config.max_connections {
+            return Ok(());
+        }
 
         let pong = UnconnectedPong {
             timestamp: ping.timestamp,
@@ -1023,6 +1028,7 @@ mod tests {
             UnconnectedPing {
                 timestamp: 0,
                 client: 1,
+                open_connections_only: false,
             }
             .serialize(&mut buf)
             .unwrap();
@@ -1273,6 +1279,7 @@ mod tests {
         let ping = UnconnectedPing {
             timestamp: 0,
             client: 1,
+            open_connections_only: false,
         };
 
         let buf = ping.serialized().unwrap();
@@ -1285,6 +1292,36 @@ mod tests {
         }
 
         assert_eq!(drain(&mut server).len(), 2);
+    }
+
+    #[test]
+    fn open_connection_pings_are_answered_only_while_there_is_room() {
+        let server_addr: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        let client_addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let mut server = RakServer::new(RakServerConfig::default(), server_addr);
+        let ping = UnconnectedPing {
+            timestamp: 0,
+            client: 1,
+            open_connections_only: true,
+        }
+        .serialized()
+        .unwrap();
+        let now = SystemTime::now();
+
+        server
+            .handle(RakServerInput::Datagram(ping.clone(), client_addr, now))
+            .unwrap();
+        assert!(
+            drain(&mut server)
+                .iter()
+                .any(|o| first_byte(o) == Some(packet_id::UNCONNECTED_PONG))
+        );
+
+        server.handle(RakServerInput::SetMaxConnections(0)).unwrap();
+        server
+            .handle(RakServerInput::Datagram(ping, client_addr, now))
+            .unwrap();
+        assert!(drain(&mut server).is_empty());
     }
 
     #[test]
@@ -1302,6 +1339,7 @@ mod tests {
         let ping = UnconnectedPing {
             timestamp: 0,
             client: 1,
+            open_connections_only: false,
         };
 
         let buf = ping.serialized().unwrap();
