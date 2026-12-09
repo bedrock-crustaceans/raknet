@@ -105,6 +105,7 @@ impl RakServer {
                 let (disconnect_tx, mut disconnect_rx) = unbounded_channel::<RakSessionId>();
 
                 let mut stop_deadline: Option<Instant> = None;
+                let mut owner_dropped = false;
 
                 let mut update_interval = interval(Duration::from_millis(
                     constants::AUTOFLUSH_INTERVAL_MS as u64,
@@ -135,7 +136,12 @@ impl RakServer {
                             let _ = server.handle(RakServerInput::RemoveSession(id, now));
                             sessions.remove(&id);
                         }
-                        Some(msg) = msg_rx.recv() => {
+                        msg = msg_rx.recv(), if !owner_dropped => { 'msg: {
+                            let Some(msg) = msg else {
+                                owner_dropped = true;
+                                let _ = server.handle(RakServerInput::SetMaxConnections(0));
+                                break 'msg;
+                            };
                             match msg {
                                 RakServerMsg::SetMessage(msg) => {
                                     let _ = server.handle(RakServerInput::SetMessage(msg));
@@ -177,7 +183,7 @@ impl RakServer {
                                     );
                                 }
                             }
-                        }
+                        } }
                     }
 
                     while let Some(msg) = server.poll() {
@@ -221,6 +227,10 @@ impl RakServer {
                                 let _ = session_tx.send(session);
                             }
                         }
+                    }
+
+                    if owner_dropped && sessions.is_empty() {
+                        break;
                     }
 
                     if let Some(deadline) = stop_deadline
@@ -291,6 +301,70 @@ impl RakServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::RakClient;
+    use tokio::time::timeout;
+
+    fn free_loopback_addr() -> SocketAddr {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap()
+    }
+
+    #[tokio::test]
+    async fn dropping_a_started_server_frees_its_port() {
+        let addr = free_loopback_addr();
+        let mut server = RakServer::new(addr, |_| {});
+        server.start().await.unwrap();
+
+        drop(server);
+
+        let rebound = timeout(Duration::from_secs(5), async {
+            loop {
+                if UdpSocket::bind(addr).await.is_ok() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(
+            rebound.is_ok(),
+            "the port stayed bound after the server was dropped"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_then_drop_still_frees_the_port() {
+        let addr = free_loopback_addr();
+        let mut server = RakServer::new(addr, |_| {});
+        server.start().await.unwrap();
+
+        server.stop().await;
+        drop(server);
+
+        assert!(UdpSocket::bind(addr).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn dropping_a_session_handle_disconnects_the_peer() {
+        let addr = free_loopback_addr();
+        let mut server = RakServer::new(addr, |_| {});
+        server.start().await.unwrap();
+
+        let mut client = RakClient::new(|_| {});
+        client.start().await.unwrap();
+
+        let (connected, accepted) = tokio::join!(client.connect(addr), server.accept());
+        let mut client_session = connected.unwrap();
+        let server_session = accepted.unwrap();
+
+        drop(server_session);
+
+        let observed = timeout(Duration::from_secs(10), client_session.recv::<Box<[u8]>>()).await;
+        assert!(
+            matches!(observed, Ok(Err(_))),
+            "the peer never saw the disconnect"
+        );
+    }
 
     #[tokio::test]
     #[ignore]

@@ -1,15 +1,15 @@
+use crate::socket::{self, MAX_DATAGRAMS_PER_TICK, MAX_QUEUED_PACKETS};
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
-use raknet::prelude::RakServerInput::{SetMaxConnections, SetMessage};
 use raknet::prelude::{RakServer as RakServerIntl, RakSession as RakSessionIntl, *};
 use std::collections::{HashMap, VecDeque};
-use std::io::ErrorKind;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime};
 use tracing::debug;
 
-const MAX_DATAGRAMS_PER_TICK: usize = 1024;
-
+/// Drives a [`RakServer`] resource in `PreUpdate` and writes [`RakServerEvent`]s.
+///
+/// Nothing runs until a `RakServer` resource is inserted.
 pub struct RakServerPlugin;
 
 impl Plugin for RakServerPlugin {
@@ -34,36 +34,49 @@ impl RakServerPlugin {
     }
 }
 
-/// PreUpdate set containing RakServerPlugin's update system. Order your own
-/// systems `.after(RakServerSet)` to see this tick's events/received data.
+/// The `PreUpdate` set that updates the [`RakServer`].
+///
+/// Systems in `Update` and later already see the frame's events and packets. Order
+/// against this set only for systems you add to `PreUpdate` yourself.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RakServerSet;
 
+/// Session events of a [`RakServer`].
 #[derive(Message, Clone, Copy, Debug)]
 pub enum RakServerEvent {
+    /// A client finished connecting.
     SessionConnected {
+        /// The new session.
         id: RakSessionId,
+        /// The client's address.
         addr: SocketAddr,
+        /// The client's guid.
         guid: u64,
     },
+    /// A session closed. Messages it sent before closing can still be read.
     SessionDisconnected {
+        /// The closed session.
         id: RakSessionId,
+        /// Why the session closed.
         reason: RakDisconnectReason,
     },
 }
 
+/// A RakNet server over a non-blocking UDP socket, driven by [`RakServerPlugin`].
 #[derive(Resource)]
 pub struct RakServer {
     intl: RakServerIntl,
     socket: UdpSocket,
     sessions: HashMap<RakSessionId, RakSessionIntl>,
     received: VecDeque<(RakSessionId, Box<[u8]>)>,
+    queued: HashMap<RakSessionId, usize>,
     events: VecDeque<RakServerEvent>,
     wakes: HashMap<RakSessionId, SystemTime>,
     buffer: Box<[u8]>,
 }
 
 impl RakServer {
+    /// Binds to `addr` and starts accepting connections once updated.
     pub fn new<T>(addr: SocketAddr, conf: T) -> std::io::Result<Self>
     where
         T: FnOnce(&mut RakServerConfig),
@@ -71,31 +84,53 @@ impl RakServer {
         let mut config = RakServerConfig::default();
         conf(&mut config);
 
-        let socket = UdpSocket::bind(addr)?;
-        socket.set_nonblocking(true)?;
+        let socket = socket::bind(addr)?;
+        let addr = socket.local_addr()?;
 
         Ok(Self {
             socket,
             buffer: vec![0; config.max_mtu_size as usize].into_boxed_slice(),
             sessions: HashMap::new(),
             received: VecDeque::new(),
+            queued: HashMap::new(),
             events: VecDeque::new(),
             wakes: HashMap::new(),
             intl: RakServerIntl::new(config, addr),
         })
     }
 
+    /// The address the socket is bound to.
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    /// Sets the message returned to unconnected pings.
     pub fn set_message<T>(&mut self, val: T)
     where
         T: Into<Box<[u8]>>,
     {
-        let _ = self.intl.handle(SetMessage(val.into()));
+        let _ = self.intl.handle(RakServerInput::SetMessage(val.into()));
     }
 
+    /// Sets how many sessions may be open at once.
     pub fn set_max_connections(&mut self, val: usize) {
-        let _ = self.intl.handle(SetMaxConnections(val));
+        let _ = self.intl.handle(RakServerInput::SetMaxConnections(val));
     }
 
+    /// Ignores datagrams from `ip` for `duration`.
+    pub fn block(&mut self, ip: IpAddr, duration: Duration) {
+        let _ = self
+            .intl
+            .handle(RakServerInput::Block(ip, duration, SystemTime::now()));
+    }
+
+    /// Lifts a block on `ip`.
+    pub fn unblock(&mut self, ip: IpAddr) {
+        let _ = self.intl.handle(RakServerInput::Unblock(ip));
+    }
+
+    /// Queues a message on session `id`. Its first byte is its id, and ids `0x00..=0x85`
+    /// are reserved for RakNet.
     pub fn send<T>(
         &mut self,
         id: RakSessionId,
@@ -107,109 +142,116 @@ impl RakServer {
         T: Into<Box<[u8]>>,
     {
         let now = SystemTime::now();
-        let mut disconnected = Vec::new();
+        let input = RakSessionInput::Send(buf.into(), reliability, priority, now);
+        self.send_input(id, input, now)
+    }
 
-        {
-            let Some(session) = self.sessions.get_mut(&id) else {
-                return Err(RakSessionError::Closed);
-            };
+    /// Like [`send`](Self::send), but skips the reserved id check (`0x00..=0x85`).
+    #[cfg(feature = "unchecked")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unchecked")))]
+    pub fn send_unchecked<T>(
+        &mut self,
+        id: RakSessionId,
+        buf: T,
+        reliability: RakReliability,
+        priority: RakPriority,
+    ) -> Result<(), RakSessionError>
+    where
+        T: Into<Box<[u8]>>,
+    {
+        let now = SystemTime::now();
+        let input = RakSessionInput::SendUnchecked(buf.into(), reliability, priority, now);
+        self.send_input(id, input, now)
+    }
 
-            session.handle(RakSessionInput::Send(
-                buf.into(),
-                reliability,
-                priority,
-                now,
-            ))?;
+    fn send_input(
+        &mut self,
+        id: RakSessionId,
+        input: RakSessionInput,
+        now: SystemTime,
+    ) -> Result<(), RakSessionError> {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return Err(RakSessionError::Closed);
+        };
 
-            drain_session(
-                session,
-                &self.socket,
-                &mut self.received,
-                &mut self.wakes,
-                now,
-                &mut disconnected,
-            );
-        }
-
-        self.remove_sessions(disconnected, now);
-
+        session.handle(input)?;
+        self.drain(id, now);
         Ok(())
     }
 
+    /// Queues a message on every session, ignoring sessions that refuse it.
     pub fn broadcast<T>(&mut self, buf: T, reliability: RakReliability, priority: RakPriority)
     where
         T: Into<Box<[u8]>>,
     {
         let buf: Box<[u8]> = buf.into();
         let now = SystemTime::now();
-        let mut disconnected = Vec::new();
 
-        for session in self.sessions.values_mut() {
-            let _ = session.handle(RakSessionInput::Send(
-                buf.clone(),
-                reliability,
-                priority.clone(),
-                now,
-            ));
-
-            drain_session(
-                session,
-                &self.socket,
-                &mut self.received,
-                &mut self.wakes,
-                now,
-                &mut disconnected,
-            );
+        for id in self.session_ids() {
+            let input = RakSessionInput::Send(buf.clone(), reliability, priority.clone(), now);
+            if let Err(e) = self.send_input(id, input, now) {
+                debug!("broadcast skipped session {id:?}: {e}");
+            }
         }
-
-        self.remove_sessions(disconnected, now);
     }
 
+    /// Takes the next received message and the session it came from.
+    ///
+    /// Up to 4096 messages are held per session. A session whose messages are not read is
+    /// closed.
     pub fn recv(&mut self) -> Option<(RakSessionId, Box<[u8]>)> {
-        self.received.pop_front()
+        let (id, buf) = self.received.pop_front()?;
+        if let Some(count) = self.queued.get_mut(&id) {
+            *count -= 1;
+            if *count == 0 {
+                self.queued.remove(&id);
+            }
+        }
+        Some((id, buf))
     }
 
-    /// Starts closing the session. Keep calling `update` until the disconnected event
-    /// arrives so queued data is sent and acknowledged.
+    /// Starts closing session `id`. Keep updating until
+    /// [`RakServerEvent::SessionDisconnected`] arrives so queued data is sent and
+    /// acknowledged.
     pub fn disconnect(&mut self, id: RakSessionId) {
         let now = SystemTime::now();
-        let mut disconnected = Vec::new();
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
 
-        {
-            let Some(session) = self.sessions.get_mut(&id) else {
-                return;
-            };
-
-            let _ = session.handle(RakSessionInput::Disconnect(now));
-
-            drain_session(
-                session,
-                &self.socket,
-                &mut self.received,
-                &mut self.wakes,
-                now,
-                &mut disconnected,
-            );
+        if let Err(e) = session.handle(RakSessionInput::Disconnect(now)) {
+            debug!("server failed to start disconnecting {id:?}: {e}");
         }
-
-        self.remove_sessions(disconnected, now);
+        self.drain(id, now);
     }
 
+    /// The open sessions.
     pub fn sessions(&self) -> impl Iterator<Item = RakSessionId> + '_ {
         self.sessions.keys().copied()
     }
 
+    /// The address of session `id`.
+    pub fn addr(&self, id: RakSessionId) -> Option<SocketAddr> {
+        self.sessions.get(&id).map(|session| session.addr)
+    }
+
+    /// The round-trip time of session `id`.
     pub fn rtt(&self, id: RakSessionId) -> Option<Duration> {
         self.sessions.get(&id).map(RakSessionIntl::rtt)
     }
 
+    /// How many more bytes session `id` accepts before sends start failing.
     pub fn send_capacity(&self, id: RakSessionId) -> Option<usize> {
         self.sessions.get(&id).map(RakSessionIntl::send_capacity)
     }
 
-    /// How long until a session next needs `update` to be called, as requested by the
-    /// sessions themselves. `None` when there are no sessions. Calling `update` earlier,
-    /// for example when the socket becomes readable, is always fine.
+    /// The largest message session `id` accepts.
+    pub fn max_message_len(&self, id: RakSessionId) -> Option<usize> {
+        self.sessions.get(&id).map(RakSessionIntl::max_message_len)
+    }
+
+    /// How long until a session next needs [`update`](Self::update). `None` when there are
+    /// no sessions. Calling `update` earlier is always fine.
     pub fn next_timeout(&self) -> Option<Duration> {
         let now = SystemTime::now();
         self.wakes
@@ -218,36 +260,22 @@ impl RakServer {
             .min()
     }
 
-    pub fn next_event(&mut self) -> Option<RakServerEvent> {
+    fn next_event(&mut self) -> Option<RakServerEvent> {
         self.events.pop_front()
     }
 
-    fn remove_sessions(&mut self, ids: Vec<(RakSessionId, RakDisconnectReason)>, now: SystemTime) {
-        for (id, reason) in ids {
-            self.sessions.remove(&id);
-            self.wakes.remove(&id);
-            let _ = self.intl.handle(RakServerInput::RemoveSession(id, now));
-            self.events
-                .push_back(RakServerEvent::SessionDisconnected { id, reason });
-        }
-    }
-
+    /// Reads pending datagrams, accepts connections, and advances every session.
+    /// [`RakServerPlugin`] calls this every frame; calling it more often is fine.
     pub fn update(&mut self) {
         let now = SystemTime::now();
 
         for _ in 0..MAX_DATAGRAMS_PER_TICK {
-            match self.socket.recv_from(&mut self.buffer) {
-                Ok((len, addr)) => {
-                    if let Err(e) = self.intl.handle(RakServerInput::Datagram(
-                        self.buffer[..len].into(),
-                        addr,
-                        now,
-                    )) {
-                        debug!("server failed to handle inbound datagram: {e}");
-                    }
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                _ => {}
+            let Some((len, addr)) = socket::recv(&self.socket, &mut self.buffer) else {
+                break;
+            };
+            let input = RakServerInput::Datagram(self.buffer[..len].into(), addr, now);
+            if let Err(e) = self.intl.handle(input) {
+                debug!("server failed to handle a datagram from {addr}: {e}");
             }
         }
 
@@ -258,44 +286,86 @@ impl RakServer {
         while let Some(output) = self.intl.poll() {
             match output {
                 RakServerOutput::SocketDatagram(buf, addr) => {
-                    let _ = self.socket.send_to(&buf, addr);
+                    socket::send(&self.socket, &buf, addr)
                 }
-                RakServerOutput::SessionDatagram(buf, id) => {
-                    if let Some(session) = self.sessions.get_mut(&id) {
-                        let _ = session.handle(RakSessionInput::Datagram(buf, now));
-                    } else {
-                        debug!("no session found with id {id:?}");
+                RakServerOutput::SessionDatagram(buf, id) => match self.sessions.get_mut(&id) {
+                    Some(session) => {
+                        if let Err(e) = session.handle(RakSessionInput::Datagram(buf, now)) {
+                            debug!("session {id:?} failed to handle a datagram: {e}");
+                        }
                     }
-                }
+                    None => debug!("no session found with id {id:?}"),
+                },
                 RakServerOutput::SessionConnected(session) => {
-                    debug!("session {:?} connected", session.id);
-
                     self.events.push_back(RakServerEvent::SessionConnected {
                         id: session.id,
                         addr: session.addr,
                         guid: session.guid,
                     });
-
                     self.sessions.insert(session.id, *session);
                 }
             }
         }
 
-        let mut disconnected = Vec::new();
-        for session in self.sessions.values_mut() {
-            let _ = session.handle(RakSessionInput::Update(now));
+        for id in self.session_ids() {
+            if let Some(session) = self.sessions.get_mut(&id)
+                && let Err(e) = session.handle(RakSessionInput::Update(now))
+            {
+                debug!("session {id:?} failed to update: {e}");
+            }
+            self.drain(id, now);
+        }
+    }
 
-            drain_session(
-                session,
-                &self.socket,
-                &mut self.received,
-                &mut self.wakes,
-                now,
-                &mut disconnected,
-            );
+    fn session_ids(&self) -> Vec<RakSessionId> {
+        self.sessions.keys().copied().collect()
+    }
+
+    fn drain(&mut self, id: RakSessionId, now: SystemTime) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+
+        let mut reason = None;
+        loop {
+            let mut overflowed = false;
+            while let Some(output) = session.poll() {
+                match output {
+                    RakSessionOutput::Datagram(buf, addr) => socket::send(&self.socket, &buf, addr),
+                    RakSessionOutput::Packet(buf) => {
+                        let count = self.queued.entry(id).or_default();
+                        if *count < MAX_QUEUED_PACKETS {
+                            *count += 1;
+                            self.received.push_back((id, buf));
+                        } else {
+                            overflowed = true;
+                        }
+                    }
+                    RakSessionOutput::Disconnected(_, r) => reason = Some(r),
+                    RakSessionOutput::Wait(duration) => {
+                        self.wakes.insert(id, now + duration);
+                    }
+                }
+            }
+
+            if !overflowed || reason.is_some() {
+                break;
+            }
+
+            debug!("closing session {id:?}, its messages are not being read");
+            if let Err(e) = session.handle(RakSessionInput::DisconnectNow(now)) {
+                debug!("server failed to close session {id:?}: {e}");
+                break;
+            }
         }
 
-        self.remove_sessions(disconnected, now);
+        if let Some(reason) = reason {
+            self.sessions.remove(&id);
+            self.wakes.remove(&id);
+            let _ = self.intl.handle(RakServerInput::RemoveSession(id, now));
+            self.events
+                .push_back(RakServerEvent::SessionDisconnected { id, reason });
+        }
     }
 }
 
@@ -308,31 +378,8 @@ impl Drop for RakServer {
 
             while let Some(output) = session.poll() {
                 if let RakSessionOutput::Datagram(buf, addr) = output {
-                    let _ = self.socket.send_to(&buf, addr);
+                    socket::send(&self.socket, &buf, addr);
                 }
-            }
-        }
-    }
-}
-
-fn drain_session(
-    session: &mut RakSessionIntl,
-    socket: &UdpSocket,
-    received: &mut VecDeque<(RakSessionId, Box<[u8]>)>,
-    wakes: &mut HashMap<RakSessionId, SystemTime>,
-    now: SystemTime,
-    disconnected: &mut Vec<(RakSessionId, RakDisconnectReason)>,
-) {
-    let id = session.id;
-    while let Some(output) = session.poll() {
-        match output {
-            RakSessionOutput::Datagram(buf, addr) => {
-                let _ = socket.send_to(&buf, addr);
-            }
-            RakSessionOutput::Packet(buf) => received.push_back((id, buf)),
-            RakSessionOutput::Disconnected(id, reason) => disconnected.push((id, reason)),
-            RakSessionOutput::Wait(duration) => {
-                wakes.insert(id, now + duration);
             }
         }
     }

@@ -2,8 +2,14 @@
 name = "raknet"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 license = "Apache-2.0"
 authors = ["OmniacDev"]
+description = "Sans-io RakNet client, server and session implementation"
+repository = "https://github.com/bedrock-crustaceans/raknet"
+readme = "../README.md"
+keywords = ["raknet", "networking", "udp", "sans-io", "gamedev"]
+categories = ["network-programming", "game-development"]
 
 [dependencies]
 byteorder = "1.5.0"
@@ -14,3 +20,9 @@ facet = { version = "0.46", features = ["net"] }
 
 [dev-dependencies]
 facet-json = "0.46"
+
+[features]
+unchecked = []
+
+[package.metadata.docs.rs]
+all-features = true

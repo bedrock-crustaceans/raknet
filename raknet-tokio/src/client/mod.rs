@@ -138,6 +138,7 @@ impl RakClient {
                 tokio::pin!(timer);
 
                 let mut stop_deadline: Option<Instant> = None;
+                let mut owner_dropped = false;
 
                 loop {
                     tokio::select! {
@@ -154,7 +155,11 @@ impl RakClient {
                             session_tx = None;
                             let _ = client.handle(RakClientInput::Disconnect);
                         }
-                        Some(msg) = msg_rx.recv() => {
+                        msg = msg_rx.recv(), if !owner_dropped => { 'msg: {
+                            let Some(msg) = msg else {
+                                owner_dropped = true;
+                                break 'msg;
+                            };
                             let now = SystemTime::now();
                             match msg {
                                 RakClientMsg::Ping(addr, sender) => {
@@ -194,7 +199,7 @@ impl RakClient {
                                     );
                                 }
                             }
-                        }
+                        } }
                         _ = &mut timer => {
                             let result = client.handle(RakClientInput::Update(SystemTime::now()));
                             fail_pending_connect(&client, &mut connect, result);
@@ -267,6 +272,10 @@ impl RakClient {
                                 }
                             }
                         }
+                    }
+
+                    if owner_dropped && session_tx.is_none() {
+                        break;
                     }
 
                     if let Some(deadline) = stop_deadline

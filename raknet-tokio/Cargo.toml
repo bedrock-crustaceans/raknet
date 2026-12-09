@@ -2,15 +2,27 @@
 name = "raknet-tokio"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 license = "Apache-2.0"
 authors = ["OmniacDev"]
+description = "Tokio RakNet client and server, built on a sans-io core"
+repository = "https://github.com/bedrock-crustaceans/raknet"
+readme = "../README.md"
+keywords = ["raknet", "networking", "udp", "tokio", "gamedev"]
+categories = ["network-programming", "game-development", "asynchronous"]
 
 [dependencies]
 tokio = { version = "1.52.3", features = ["full"] }
 tracing = "0.1.44"
-raknet = { path = "../raknet" }
-tracing-subscriber = "0.3.23"
+raknet = { path = "../raknet", version = "0.1.0" }
 thiserror = "2"
 
 [dev-dependencies]
+tracing-subscriber = "0.3.23"
 tokio = { version = "1.52.3", features = ["full", "test-util"] }
+
+[features]
+unchecked = ["raknet/unchecked"]
+
+[package.metadata.docs.rs]
+all-features = true

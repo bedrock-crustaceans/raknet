@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 pub const CONNECTED_PING: u8 = 0x00;
 pub const UNCONNECTED_PING: u8 = 0x01;
 pub const CONNECTED_PONG: u8 = 0x03;
@@ -15,3 +17,4 @@ pub const DISCONNECT: u8 = 0x15;
 pub const INCOMPATIBLE_PROTOCOL: u8 = 0x19;
 pub const IP_RECENTLY_CONNECTED: u8 = 0x1a;
 pub const UNCONNECTED_PONG: u8 = 0x1C;
+pub const RESERVED: RangeInclusive<u8> = 0x00..=0x85;

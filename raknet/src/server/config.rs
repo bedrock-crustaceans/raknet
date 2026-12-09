@@ -3,28 +3,44 @@ use rand::random;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
+/// Settings for a [`RakServer`](crate::prelude::RakServer).
 pub struct RakServerConfig {
+    /// Number of ordering channels each accepted session supports (ordered and sequenced frames on higher channels are dropped). Default `32`, which is also the hard ceiling.
     pub max_ordering_channels: i32,
 
+    /// Identifier the server advertises in its replies. Default: random.
     pub guid: u64,
+    /// RakNet protocol versions the server accepts; other versions get an incompatible protocol reply. Default `[11]`.
     pub protocols: Box<[u8]>,
 
+    /// Maximum simultaneous sessions; further requests are answered with no free incoming connections. Default `10`. Changeable at runtime with `RakServerInput::SetMaxConnections`.
     pub max_connections: usize,
+    /// Maximum simultaneous sessions from one IP address; `None` means unlimited. Default `None`.
     pub max_connections_per_ip: Option<usize>,
 
+    /// Payload returned to unconnected pings. Default empty. Changeable at runtime with `RakServerInput::SetMessage`.
     pub message: Box<[u8]>,
 
+    /// Smallest MTU in bytes a connection request may carry; smaller ones are refused. Default `400`.
     pub min_mtu_size: u16,
+    /// Largest MTU in bytes the server accepts or offers. Default `1492`.
     pub max_mtu_size: u16,
 
+    /// Maximum pre-connection datagrams accepted per IP address per second; excess is dropped. Default `120`.
     pub packet_limit: i32,
+    /// Maximum pre-connection datagrams accepted from all addresses combined per second; excess is dropped. Default `100000`.
     pub total_packet_limit: i32,
+    /// Sustained datagrams per second allowed from one connected address (token bucket, burst equal to the rate); exceeding it blocks that address for `block_duration`. `None` disables the limit. Default `Some(10000)`.
     pub online_packet_limit: Option<u32>,
 
+    /// How long an address stays blocked after exceeding `online_packet_limit`. Default 10 s.
     pub block_duration: Duration,
 
+    /// Reserved for the handshake security flag. Not currently read; replies always report security off. Default `false`.
     pub security: bool,
+    /// Whether the handshake uses a per-address cookie, and requests with a wrong or missing cookie are ignored. Default `true`.
     pub cookies: bool,
+    /// Whether the port the client says it dialled must equal the server's bound port, else the request is refused. Default `false`.
     pub require_dialled_port: bool,
 }
 

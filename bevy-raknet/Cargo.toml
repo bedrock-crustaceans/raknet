@@ -2,9 +2,23 @@
 name = "bevy-raknet"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["OmniacDev"]
+description = "RakNet client and server plugins for Bevy, built on a sans-io core"
+repository = "https://github.com/bedrock-crustaceans/raknet"
+readme = "README.md"
+keywords = ["bevy", "raknet", "networking", "udp", "gamedev"]
+categories = ["game-development", "network-programming"]
 
 [dependencies]
 bevy_app = { version = "0.20.0", default-features = false }
 bevy_ecs = { version = "0.20.0", default-features = false, features = ["std"] }
-raknet = { path = "../raknet" }
+raknet = { path = "../raknet", version = "0.1.0" }
 tracing = "0.1"
+
+[features]
+unchecked = ["raknet/unchecked"]
+
+[package.metadata.docs.rs]
+all-features = true

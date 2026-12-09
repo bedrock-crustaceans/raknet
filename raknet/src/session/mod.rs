@@ -34,6 +34,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::debug;
 
 #[derive(Default, Copy, Clone, Debug, Ord, PartialOrd, Eq, PartialEq, Hash)]
+/// Identifier of a session, unique within the `RakServer` that created it.
 pub struct RakSessionId(pub u64);
 
 impl RakSessionId {
@@ -56,6 +57,7 @@ enum ReliableArrival {
 }
 
 #[derive(Clone, Debug)]
+/// One connected peer: reliability, ordering, splitting, acknowledgements and congestion control. Sans-io, driven through `Sans::handle` and `Sans::poll`.
 pub struct RakSession {
     pub id: RakSessionId,
     pub addr: SocketAddr,
@@ -360,23 +362,16 @@ impl Sans for RakSession {
                     _ => self.handle_frame_set(&mut cursor, now)?,
                 }
             }
-            RakSessionInput::Send(..) if self.state == RakSessionState::Closing => {
-                return Err(RakSessionError::Closed);
-            }
-            RakSessionInput::Send(buf, ..) if buf.len() > self.max_message_len() => {
-                return Err(RakSessionError::MessageSizeExceeded(buf.len()));
-            }
-            RakSessionInput::Send(buf, _, _, now)
-                if self.outbound_bytes + buf.len() > self.config.max_outbound_bytes as usize =>
-            {
-                debug!(
-                    "closing session with {}, queued outbound bytes would exceed max_outbound_bytes",
-                    self.addr
-                );
-                self.disconnect(true, RakDisconnectReason::OutboundBytesExceeded, now)?
-            }
-            RakSessionInput::Send(buf, reliability, priority, now) => {
-                self.send_frame(Frame::new(reliability, buf), priority, now)?
+            RakSessionInput::Send(buf, reliability, priority, now) => match buf.first() {
+                None => return Err(RakSessionError::EmptyMessage),
+                Some(&id) if packet_id::RESERVED.contains(&id) => {
+                    return Err(RakSessionError::ReservedPacketId(id));
+                }
+                Some(_) => self.queue_send(buf, reliability, priority, now)?,
+            },
+            #[cfg(feature = "unchecked")]
+            RakSessionInput::SendUnchecked(buf, reliability, priority, now) => {
+                self.send_unchecked(buf, reliability, priority, now)?
             }
             RakSessionInput::Update(now) => self.handle_timeout(now)?,
             RakSessionInput::Disconnect(now) => self.close(now)?,
@@ -488,6 +483,44 @@ impl RakSession {
             .saturating_sub(queued)
     }
 
+    pub(crate) fn send_unchecked(
+        &mut self,
+        buf: Box<[u8]>,
+        reliability: RakReliability,
+        priority: RakPriority,
+        now: SystemTime,
+    ) -> Result<(), RakSessionError> {
+        if buf.is_empty() {
+            return Err(RakSessionError::EmptyMessage);
+        }
+        self.queue_send(buf, reliability, priority, now)
+    }
+
+    fn queue_send(
+        &mut self,
+        buf: Box<[u8]>,
+        reliability: RakReliability,
+        priority: RakPriority,
+        now: SystemTime,
+    ) -> Result<(), RakSessionError> {
+        if self.state == RakSessionState::Closing {
+            return Err(RakSessionError::Closed);
+        }
+        if buf.len() > self.max_message_len() {
+            return Err(RakSessionError::MessageSizeExceeded(buf.len()));
+        }
+        if self.outbound_bytes + buf.len() > self.config.max_outbound_bytes as usize {
+            debug!(
+                "closing session with {}, queued outbound bytes would exceed max_outbound_bytes",
+                self.addr
+            );
+            self.disconnect(true, RakDisconnectReason::OutboundBytesExceeded, now)?;
+            return Ok(());
+        }
+        self.send_frame(Frame::new(reliability, buf), priority, now)?;
+        Ok(())
+    }
+
     pub fn max_message_len(&self) -> usize {
         let split_limit = MAX_OUTBOUND_SPLIT_COUNT * (self.mtu - DGRAM_MTU_OVERHEAD) as usize;
         usize::try_from(self.config.max_queued_bytes)
@@ -540,12 +573,7 @@ impl RakSession {
 
             let reliability = RakReliability::Unreliable;
             let priority = RakPriority::Immediate;
-            self.handle(RakSessionInput::Send(
-                ping.serialized()?,
-                reliability,
-                priority,
-                now,
-            ))?;
+            self.send_unchecked(ping.serialized()?, reliability, priority, now)?;
 
             self.last_ping = now;
         }
@@ -721,7 +749,7 @@ impl RakSession {
             return Ok(());
         };
 
-        let sets = self.make_sets(frames);
+        let sets = self.make_sets(frames)?;
         for set in sets {
             self.send_frame_set(set, false, true, now)?;
         }
@@ -738,7 +766,7 @@ impl RakSession {
             .max_by_key(|&index| u24::distance(index, self.outbound_rel))
     }
 
-    fn make_sets(&mut self, frames: Vec<Frame>) -> Vec<FrameSet> {
+    fn make_sets(&mut self, frames: Vec<Frame>) -> Result<Vec<FrameSet>, RakSessionError> {
         let mut sets = Vec::new();
 
         let max = (self.mtu - DGRAM_HEADER_SIZE) as usize;
@@ -750,11 +778,7 @@ impl RakSession {
             let frame_size = frame.size_hint();
 
             if frame_size > max {
-                // TODO: make this an error instead of panic
-                panic!(
-                    "Frame too large for FrameSet, size: {}, max size: {}",
-                    frame_size, max
-                );
+                return Err(RakSessionError::FrameSizeExceeded(frame_size));
             }
 
             if size + frame_size > max {
@@ -789,7 +813,7 @@ impl RakSession {
             self.outbound_seq = u24::add(self.outbound_seq, 1);
         }
 
-        sets
+        Ok(sets)
     }
 
     fn send_frame_set(
@@ -933,7 +957,7 @@ impl RakSession {
     ) -> Result<(), RakSessionError> {
         match priority {
             RakPriority::Immediate => {
-                let sets = self.make_sets(frames);
+                let sets = self.make_sets(frames)?;
                 for set in sets {
                     self.send_frame_set(set, true, true, now)?;
                 }
@@ -1369,12 +1393,7 @@ impl RakSession {
 
         let reliability = RakReliability::Unreliable;
         let priority = RakPriority::Immediate;
-        _ = self.handle(RakSessionInput::Send(
-            pong.serialized()?,
-            reliability,
-            priority,
-            now,
-        ));
+        _ = self.send_unchecked(pong.serialized()?, reliability, priority, now);
         Ok(())
     }
 
@@ -1447,6 +1466,65 @@ mod tests {
     use crate::util::constants::RELIABLE_WINDOW;
 
     #[test]
+    fn sends_reject_empty_messages_and_reserved_ids() {
+        let mut session = RakSession::new(
+            RakSessionId(0),
+            "127.0.0.1:19132".parse().unwrap(),
+            0,
+            crate::util::constants::MAX_MTU_SIZE,
+            |_| {},
+        );
+        let send = |session: &mut RakSession, buf: &[u8]| {
+            session.handle(RakSessionInput::Send(
+                buf.into(),
+                RakReliability::ReliableOrdered,
+                RakPriority::Immediate,
+                SystemTime::now(),
+            ))
+        };
+
+        assert!(matches!(
+            send(&mut session, &[]),
+            Err(RakSessionError::EmptyMessage)
+        ));
+        for id in [0x00, 0x15, 0x85] {
+            assert!(matches!(
+                send(&mut session, &[id, 1, 2]),
+                Err(RakSessionError::ReservedPacketId(got)) if got == id
+            ));
+        }
+        assert!(send(&mut session, &[0x86]).is_ok());
+        assert!(send(&mut session, &[0xFE, 1, 2]).is_ok());
+    }
+
+    #[cfg(feature = "unchecked")]
+    #[test]
+    fn unchecked_sends_accept_reserved_ids_but_not_empty_messages() {
+        let mut session = RakSession::new(
+            RakSessionId(0),
+            "127.0.0.1:19132".parse().unwrap(),
+            0,
+            crate::util::constants::MAX_MTU_SIZE,
+            |_| {},
+        );
+        let send = |session: &mut RakSession, buf: &[u8]| {
+            session.handle(RakSessionInput::SendUnchecked(
+                buf.into(),
+                RakReliability::ReliableOrdered,
+                RakPriority::Immediate,
+                SystemTime::now(),
+            ))
+        };
+
+        assert!(matches!(
+            send(&mut session, &[]),
+            Err(RakSessionError::EmptyMessage)
+        ));
+        assert!(send(&mut session, &[0x1B, 1, 2]).is_ok());
+        assert!(send(&mut session, &[0xFE, 1, 2]).is_ok());
+    }
+
+    #[test]
     fn a_snapshot_round_trips_through_json_and_resumes_where_it_left_off() {
         let mut session = RakSession::new(
             RakSessionId(42),
@@ -1459,7 +1537,7 @@ mod tests {
         let now = SystemTime::now();
         session
             .handle(RakSessionInput::Send(
-                Box::from(*b"hello"),
+                Box::from(*b"\xFEhello"),
                 RakReliability::ReliableOrdered,
                 RakPriority::Immediate,
                 now,
@@ -1485,7 +1563,7 @@ mod tests {
 
         resumed
             .handle(RakSessionInput::Send(
-                Box::from(*b"world"),
+                Box::from(*b"\xFEworld"),
                 RakReliability::ReliableOrdered,
                 RakPriority::Immediate,
                 now,

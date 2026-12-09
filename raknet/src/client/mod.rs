@@ -36,6 +36,7 @@ use tracing::debug;
 const MTU_ATTEMPTS_PER_SIZE: usize = 4;
 
 #[derive(Clone, Debug)]
+/// Sans-io client: performs the handshake with a server and then hands off a `RakSession` via `RakClientOutput::SessionConnected`. Also answers pings while idle.
 pub struct RakClient {
     config: RakClientConfig,
 
@@ -436,12 +437,12 @@ impl RakClient {
             client_guid: self.config.guid,
         };
 
-        session.handle(RakSessionInput::Send(
+        session.send_unchecked(
             req.serialized()?,
             RakReliability::ReliableOrdered,
             RakPriority::Immediate,
             now,
-        ))?;
+        )?;
 
         while let Some(msg) = session.poll() {
             if let RakSessionOutput::Datagram(buf, addr) = msg {
@@ -495,12 +496,12 @@ impl RakClient {
             server_timestamp: now.duration_since(UNIX_EPOCH)?.as_millis() as u64,
         };
 
-        session.handle(RakSessionInput::Send(
+        session.send_unchecked(
             incoming.serialized()?,
             RakReliability::ReliableOrdered,
             RakPriority::Immediate,
             now,
-        ))?;
+        )?;
 
         Ok(())
     }

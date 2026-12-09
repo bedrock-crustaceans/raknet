@@ -1,13 +1,22 @@
 #[derive(Copy, Clone, Debug, PartialEq, Eq, facet::Facet)]
 #[repr(u8)]
+/// Delivery guarantee for a message. A message too large for one datagram is split, and an unreliable kind is promoted to its reliable equivalent. The `WithAckReceipt` kinds behave like their plain counterparts, since no acknowledgement receipt is surfaced.
 pub enum RakReliability {
+    /// May be lost or duplicated, delivered in whatever order it arrives.
     Unreliable,
+    /// May be lost, but a frame older than one already delivered on its channel is dropped.
     UnreliableSequenced,
+    /// Retransmitted until acknowledged and never delivered twice, in arrival order.
     Reliable,
+    /// Retransmitted until acknowledged and delivered in send order per channel.
     ReliableOrdered,
+    /// Retransmitted until acknowledged, but a frame older than one already delivered on its channel is dropped.
     ReliableSequenced,
+    /// Same as `Unreliable`.
     UnreliableWithAckReceipt,
+    /// Same as `Reliable`.
     ReliableWithAckReceipt,
+    /// Same as `ReliableOrdered`.
     ReliableOrderedWithAckReceipt,
 }
 

@@ -51,12 +51,12 @@ A RakNet transport library written in Rust.
     }
     ```
 
-- bevy server:
+- bevy server (see [`bevy-raknet`](bevy-raknet) for complete examples):
 
     ```rust
     app.add_plugins(RakServerPlugin)
         .insert_resource(RakServer::new(addr, |_| {})?)
-        .add_systems(Update, (on_connect, echo).after(RakServerSet));
+        .add_systems(Update, (on_connect, echo));
     
     fn on_connect(mut events: MessageReader<RakServerEvent>, mut commands: Commands) {
         for event in events.read() {

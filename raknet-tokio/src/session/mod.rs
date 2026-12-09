@@ -41,14 +41,24 @@ impl RakSession {
             let timer = sleep(Duration::ZERO);
             tokio::pin!(timer);
 
+            let mut handle_dropped = false;
+
             loop {
                 tokio::select! {
-                    Some(msg) = msg_rx.recv() => {
+                    msg = msg_rx.recv(), if !handle_dropped => {
+                        if let Some(msg) = msg {
                         match msg {
                             RakSessionMsg::Send(buf, reliability, priority, sender) => {
                                 let now = SystemTime::now();
 
                                 let res = session.handle(RakSessionInput::Send(buf, reliability, priority, now));
+                                let _ = sender.send(res);
+                            }
+                            #[cfg(feature = "unchecked")]
+                            RakSessionMsg::SendUnchecked(buf, reliability, priority, sender) => {
+                                let now = SystemTime::now();
+
+                                let res = session.handle(RakSessionInput::SendUnchecked(buf, reliability, priority, now));
                                 let _ = sender.send(res);
                             }
                             RakSessionMsg::Close(sender) => {
@@ -64,6 +74,10 @@ impl RakSession {
                             RakSessionMsg::Snapshot(sender) => {
                                 let _ = sender.send(session.snapshot());
                             },
+                        }
+                        } else {
+                            handle_dropped = true;
+                            let _ = session.handle(RakSessionInput::Disconnect(SystemTime::now()));
                         }
                     }
                     recv = rx.recv() => match recv {
@@ -92,12 +106,20 @@ impl RakSession {
                                 continue;
                             }
 
-                            if let Err(TrySendError::Full(_)) = buf_tx.try_send(buf) {
-                                debug!(
-                                    "closing session with {addr}, its packets are not being read"
-                                );
-                                let _ = session
-                                    .handle(RakSessionInput::DisconnectNow(SystemTime::now()));
+                            match buf_tx.try_send(buf) {
+                                Err(TrySendError::Full(_)) => {
+                                    debug!(
+                                        "closing session with {addr}, its packets are not being read"
+                                    );
+                                    let _ = session
+                                        .handle(RakSessionInput::DisconnectNow(SystemTime::now()));
+                                }
+                                Err(TrySendError::Closed(_)) if !handle_dropped => {
+                                    handle_dropped = true;
+                                    let _ = session
+                                        .handle(RakSessionInput::Disconnect(SystemTime::now()));
+                                }
+                                _ => {}
                             }
                         }
                         RakSessionOutput::Disconnected(..) => {
@@ -144,6 +166,31 @@ impl RakSession {
 
         self.msg_tx
             .send(RakSessionMsg::Send(buf.into(), reliability, priority, tx))
+            .map_err(|_| RakSessionError::Closed)?;
+        rx.await.map_err(|_| RakSessionError::Closed)?
+    }
+
+    /// Like [`send`](Self::send), but skips the reserved id check (`0x00..=0x85`).
+    #[cfg(feature = "unchecked")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "unchecked")))]
+    pub async fn send_unchecked<T>(
+        &self,
+        buf: T,
+        reliability: RakReliability,
+        priority: RakPriority,
+    ) -> Result<(), RakSessionError>
+    where
+        T: Into<Box<[u8]>>,
+    {
+        let (tx, rx) = oneshot::channel();
+
+        self.msg_tx
+            .send(RakSessionMsg::SendUnchecked(
+                buf.into(),
+                reliability,
+                priority,
+                tx,
+            ))
             .map_err(|_| RakSessionError::Closed)?;
         rx.await.map_err(|_| RakSessionError::Closed)?
     }
@@ -203,6 +250,25 @@ mod tests {
         let (session, _input_tx) = RakSession::spawn(session, datagram_tx, disconnect_tx);
 
         assert_eq!(session.max_message_len(), 1 << 19);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_handle_closes_the_session() {
+        let session = RakSessionIntl::new(
+            RakSessionId(3),
+            "127.0.0.1:3".parse().unwrap(),
+            0,
+            1492,
+            |_| {},
+        );
+        let (datagram_tx, _datagram_rx) = unbounded_channel();
+        let (disconnect_tx, mut disconnect_rx) = unbounded_channel();
+        let (handle, _input_tx) = RakSession::spawn(session, datagram_tx, disconnect_tx);
+
+        drop(handle);
+
+        let closed = tokio::time::timeout(Duration::from_secs(10), disconnect_rx.recv()).await;
+        assert!(matches!(closed, Ok(Some(RakSessionId(3)))));
     }
 
     #[tokio::test]

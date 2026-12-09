@@ -3,14 +3,23 @@ use rand::random;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
+/// Settings for a [`RakClient`](crate::prelude::RakClient) handshake.
 pub struct RakClientConfig {
+    /// UDP port the transport binds locally; `0` lets the OS choose. Default `0`. Not read by the sans-io client itself.
     pub local_port: u16,
+    /// Identifier this client presents to the server. Default: random with the top bit forced set.
     pub guid: u64,
+    /// RakNet protocol version offered in the handshake. Default `11`.
     pub protocol: u8,
+    /// Smallest MTU in bytes the client will accept from the server; replies below this fail with `InvalidMtu`. Default `400`.
     pub min_mtu_size: u16,
+    /// Largest MTU in bytes the client proposes and will negotiate. Default `1492`.
     pub max_mtu_size: u16,
+    /// Total time allowed for the whole connect before it fails with `ConnectionFailed`. Default 10 s.
     pub conn_attempt_timeout: Duration,
+    /// Delay between handshake retransmissions. Default 1 s.
     pub conn_attempt_interval: Duration,
+    /// Maximum handshake packets sent before the connect fails with `ConnectionFailed`. Default `10`.
     pub conn_attempt_max: usize,
 }
 

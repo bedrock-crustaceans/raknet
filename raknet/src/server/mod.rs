@@ -44,6 +44,7 @@ const OFFLINE_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(1);
 const PENDING_CONNECTION_TIMEOUT: Duration = Duration::from_millis(10_000);
 const COOKIE_ROTATION_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Sans-io server: answers pings, runs handshakes with rate limiting, cookies and blocking, and hands off each established `RakSession` via `RakServerOutput::SessionConnected`.
 pub struct RakServer {
     addr: SocketAddr,
     config: RakServerConfig,
@@ -663,12 +664,12 @@ impl RakServer {
             timestamp: now.duration_since(UNIX_EPOCH)?.as_millis() as u64,
         };
 
-        session.handle(RakSessionInput::Send(
+        session.send_unchecked(
             accepted.serialized()?,
             RakReliability::ReliableOrdered,
             RakPriority::Immediate,
             now,
-        ))?;
+        )?;
 
         Ok(())
     }
@@ -1384,7 +1385,7 @@ mod tests {
         let now = SystemTime::now();
         session
             .handle(RakSessionInput::Send(
-                b"hello".to_vec().into_boxed_slice(),
+                b"\xFEhello".to_vec().into_boxed_slice(),
                 RakReliability::ReliableOrdered,
                 RakPriority::Immediate,
                 now,
