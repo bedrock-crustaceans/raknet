@@ -133,7 +133,7 @@ impl Sans for RakClient {
                                         }
                                     }
                                     RakSessionOutput::Disconnected(..) => session_closed = true,
-                                    RakSessionOutput::Wait(_) => {}
+                                    RakSessionOutput::Wait(_) | RakSessionOutput::Receipt(_) => {}
                                 }
                             }
                         }
@@ -302,7 +302,7 @@ impl RakClient {
                     RakSessionOutput::Disconnected(..) => {
                         return Err(self.abort(RakClientError::ConnectionFailed));
                     }
-                    RakSessionOutput::Packet(_) => {}
+                    RakSessionOutput::Packet(_) | RakSessionOutput::Receipt(_) => {}
                 }
             }
         }

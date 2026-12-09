@@ -17,7 +17,7 @@ use crate::sans::Sans;
 use crate::session::congestion_controller::{RakCongestionController, RakCongestionSnapshot};
 use crate::session::error::RakSessionError;
 use crate::session::input::RakSessionInput;
-use crate::session::output::{RakDisconnectReason, RakSessionOutput};
+use crate::session::output::{RakDisconnectReason, RakReceipt, RakSessionOutput};
 use crate::types::priority::RakPriority;
 use crate::types::reliability::RakReliability;
 use crate::types::send::RakSendOptions;
@@ -92,6 +92,9 @@ pub struct RakSession {
     outbound_ord_idx: [u32; 32],
     outbound_seq_idx: [u32; 32],
 
+    receipts_reliable: HashMap<u32, u32>,
+    receipts_unreliable: HashMap<u32, (SystemTime, Vec<u32>)>,
+
     inbound_seq: u32,
     inbound_rel_base: u32,
     inbound_rel_ahead: Vec<ranges::Range>,
@@ -148,6 +151,9 @@ pub struct RakSessionSnapshot {
     pub outbound_ord_idx: [u32; 32],
     pub outbound_seq_idx: [u32; 32],
 
+    pub receipts_reliable: Vec<(u32, u32)>,
+    pub receipts_unreliable: Vec<(u32, u64, Vec<u32>)>,
+
     pub inbound_seq: u32,
     pub inbound_rel_base: u32,
     pub inbound_rel_ahead: Vec<(u32, u32)>,
@@ -202,6 +208,13 @@ impl RakSession {
                 .collect(),
             outbound_ord_idx: self.outbound_ord_idx,
             outbound_seq_idx: self.outbound_seq_idx,
+
+            receipts_reliable: self.receipts_reliable.clone().into_iter().collect(),
+            receipts_unreliable: self
+                .receipts_unreliable
+                .iter()
+                .map(|(seq, (deadline, ids))| (*seq, millis_since(epoch, *deadline), ids.clone()))
+                .collect(),
 
             inbound_seq: self.inbound_seq,
             inbound_rel_base: self.inbound_rel_base,
@@ -284,6 +297,13 @@ impl RakSession {
                 .collect(),
             outbound_ord_idx: snapshot.outbound_ord_idx,
             outbound_seq_idx: snapshot.outbound_seq_idx,
+
+            receipts_reliable: snapshot.receipts_reliable.into_iter().collect(),
+            receipts_unreliable: snapshot
+                .receipts_unreliable
+                .into_iter()
+                .map(|(seq, deadline, ids)| (seq, (at(deadline), ids)))
+                .collect(),
 
             inbound_seq: snapshot.inbound_seq,
             inbound_rel_base: snapshot.inbound_rel_base,
@@ -439,6 +459,9 @@ impl RakSession {
             outbound_ord_idx: [0; 32],
             outbound_seq_idx: [0; 32],
 
+            receipts_reliable: HashMap::new(),
+            receipts_unreliable: HashMap::new(),
+
             inbound_seq: 0,
             inbound_rel_base: 0,
             inbound_rel_ahead: Vec::new(),
@@ -522,6 +545,7 @@ impl RakSession {
         }
         let mut frame = Frame::new(options.reliability, buf);
         frame.order_channel = options.channel;
+        frame.receipt = options.receipt;
         self.send_frame(frame, options.priority, now)?;
         Ok(())
     }
@@ -561,6 +585,8 @@ impl RakSession {
             return self.disconnect(true, RakDisconnectReason::Timeout, now);
         }
 
+        self.expire_unreliable_receipts(now);
+
         if self.state == RakSessionState::Closing {
             return self.update_closing(now);
         }
@@ -593,6 +619,9 @@ impl RakSession {
         );
         if self.config.autoflush {
             next = min(next, self.last_tick + self.config.autoflush_interval_ms);
+        }
+        if let Some(deadline) = self.receipts_unreliable.values().map(|(d, _)| *d).min() {
+            next = min(next, deadline);
         }
 
         let duration = next.duration_since(now).unwrap_or(Duration::from_secs(0));
@@ -725,6 +754,8 @@ impl RakSession {
 
             let mut set = self.outbound_cache.remove(&seq).expect("unreachable");
             self.outbound_bytes = self.outbound_bytes.saturating_sub(set.size_hint());
+            self.lose_unreliable_receipts(seq);
+            set.frames.retain(|f| f.reliability.is_reliable());
             set.sequence = self.outbound_seq;
             self.outbound_seq = u24::add(self.outbound_seq, 1);
             self.congestion_controller.resent_as(seq, set.sequence);
@@ -843,6 +874,18 @@ impl RakSession {
             }
         }
 
+        let unreliable_receipts: Vec<u32> = frameset
+            .frames
+            .iter()
+            .filter(|f| !f.reliability.is_reliable())
+            .filter_map(|f| f.receipt)
+            .collect();
+        if !unreliable_receipts.is_empty() {
+            let deadline = now + self.congestion_controller.retransmission_timeout();
+            self.receipts_unreliable
+                .insert(frameset.sequence, (deadline, unreliable_receipts));
+        }
+
         let reliable = frameset.frames.iter().any(|f| f.reliability.is_reliable());
         if reliable {
             let resend = now + self.congestion_controller.retransmission_timeout();
@@ -874,6 +917,7 @@ impl RakSession {
         let max_size = (self.mtu - DGRAM_MTU_OVERHEAD) as usize;
 
         let order_channel = frame.order_channel;
+        let receipt = frame.receipt;
 
         let mut reliability = frame.reliability;
         let mut split_id = 0;
@@ -882,7 +926,6 @@ impl RakSession {
             reliability = match reliability {
                 RakReliability::Unreliable => RakReliability::Reliable,
                 RakReliability::UnreliableSequenced => RakReliability::ReliableSequenced,
-                RakReliability::UnreliableWithAckReceipt => RakReliability::ReliableWithAckReceipt,
                 val => val,
             };
             split_id = self.outbound_spl;
@@ -943,8 +986,15 @@ impl RakSession {
                 split_size: if split_size > 1 { split_size as u32 } else { 0 },
                 split_id,
                 split_index: i as u32,
+                receipt,
             })
             .collect();
+
+        if let Some(id) = receipt
+            && reliability.is_reliable()
+        {
+            *self.receipts_reliable.entry(id).or_default() += frames.len() as u32;
+        }
 
         match priority {
             RakPriority::Immediate => {
@@ -987,6 +1037,17 @@ impl RakSession {
         let ack = Ack::deserialize(buf)?;
 
         for seq in ack.sequences {
+            match ack.is_nack {
+                true => self.lose_unreliable_receipts(seq),
+                false => {
+                    if let Some((_, ids)) = self.receipts_unreliable.remove(&seq) {
+                        for id in ids {
+                            self.output
+                                .push_back(RakSessionOutput::Receipt(RakReceipt::Acked(id)));
+                        }
+                    }
+                }
+            }
             let Some(set) = self.outbound_cache.remove(&seq) else {
                 continue;
             };
@@ -995,7 +1056,12 @@ impl RakSession {
                 true => {
                     self.congestion_controller
                         .lost(set.sequence, set.size_hint());
-                    self.queue_frames(set.frames, RakPriority::Immediate, now)?;
+                    let reliable = set
+                        .frames
+                        .into_iter()
+                        .filter(|f| f.reliability.is_reliable())
+                        .collect();
+                    self.queue_frames(reliable, RakPriority::Immediate, now)?;
                     self.congestion_controller.nacked(self.bandwidth_limited);
                 }
                 false => {
@@ -1005,6 +1071,14 @@ impl RakSession {
                         set.size_hint(),
                         self.bandwidth_limited,
                     );
+                    for id in set
+                        .frames
+                        .iter()
+                        .filter(|f| f.reliability.is_reliable())
+                        .filter_map(|f| f.receipt)
+                    {
+                        self.ack_reliable_receipt(id);
+                    }
                 }
             }
         }
@@ -1436,6 +1510,40 @@ impl RakSession {
         Ok(())
     }
 
+    fn ack_reliable_receipt(&mut self, id: u32) {
+        let Some(remaining) = self.receipts_reliable.get_mut(&id) else {
+            return;
+        };
+        *remaining = remaining.saturating_sub(1);
+        if *remaining == 0 {
+            self.receipts_reliable.remove(&id);
+            self.output
+                .push_back(RakSessionOutput::Receipt(RakReceipt::Acked(id)));
+        }
+    }
+
+    fn lose_unreliable_receipts(&mut self, seq: u32) {
+        if let Some((_, ids)) = self.receipts_unreliable.remove(&seq) {
+            for id in ids {
+                self.output
+                    .push_back(RakSessionOutput::Receipt(RakReceipt::Lost(id)));
+            }
+        }
+    }
+
+    fn expire_unreliable_receipts(&mut self, now: SystemTime) {
+        let mut expired: Vec<u32> = self
+            .receipts_unreliable
+            .iter()
+            .filter(|(_, (deadline, _))| *deadline <= now)
+            .map(|(seq, _)| *seq)
+            .collect();
+        expired.sort_unstable();
+        for seq in expired {
+            self.lose_unreliable_receipts(seq);
+        }
+    }
+
     fn disconnect(
         &mut self,
         send: bool,
@@ -1455,6 +1563,22 @@ impl RakSession {
         }
 
         self.state = RakSessionState::Disconnected;
+
+        let mut lost: Vec<u32> = self
+            .receipts_reliable
+            .drain()
+            .map(|(id, _)| id)
+            .chain(
+                self.receipts_unreliable
+                    .drain()
+                    .flat_map(|(_, (_, ids))| ids),
+            )
+            .collect();
+        lost.sort_unstable();
+        for id in lost {
+            self.output
+                .push_back(RakSessionOutput::Receipt(RakReceipt::Lost(id)));
+        }
 
         self.output
             .push_back(RakSessionOutput::Disconnected(self.id, reason));
@@ -2606,9 +2730,6 @@ mod tests {
             RakReliability::Reliable,
             RakReliability::ReliableOrdered,
             RakReliability::ReliableSequenced,
-            RakReliability::UnreliableWithAckReceipt,
-            RakReliability::ReliableWithAckReceipt,
-            RakReliability::ReliableOrderedWithAckReceipt,
         ];
         let now = SystemTime::now();
 
@@ -2769,6 +2890,187 @@ mod tests {
 
         assert!(result.is_ok(), "update while closing failed: {result:?}");
         assert!(payloads_of(&drain_outputs(&mut a)).contains(&payload));
+    }
+
+    fn receipts(outputs: &[RakSessionOutput]) -> Vec<RakReceipt> {
+        outputs
+            .iter()
+            .filter_map(|out| match out {
+                RakSessionOutput::Receipt(receipt) => Some(*receipt),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn send_with_receipt(
+        session: &mut RakSession,
+        payload: Bytes,
+        reliability: RakReliability,
+        id: u32,
+        now: SystemTime,
+    ) {
+        session
+            .handle(RakSessionInput::Send(
+                payload,
+                RakSendOptions::new(reliability, RakPriority::Immediate).receipt(id),
+                now,
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_split_reliable_receipt_is_acked_once_every_fragment_is() {
+        let mut a = session(1, 1);
+        let mut b = session(2, 2);
+        let now = SystemTime::now();
+        let payload: Bytes = vec![0xFE; 4000].into();
+
+        send_with_receipt(
+            &mut a,
+            payload.clone(),
+            RakReliability::ReliableOrdered,
+            7,
+            now,
+        );
+
+        let mut delivered = Vec::new();
+        let mut acked = Vec::new();
+        for _ in 0..20 {
+            a.tick(now).unwrap();
+            let outputs = drain_outputs(&mut a);
+            let got = receipts(&outputs);
+            if !got.is_empty() {
+                assert_eq!(delivered, vec![payload.clone()]);
+            }
+            acked.extend(got);
+            for buf in datagrams_of(&outputs) {
+                b.handle(RakSessionInput::Datagram(buf, now)).unwrap();
+            }
+            delivered.extend(packets(&mut b));
+            b.tick(now).unwrap();
+            deliver(&mut b, &mut a, now);
+        }
+
+        assert_eq!(delivered, vec![payload]);
+        assert_eq!(acked, vec![RakReceipt::Acked(7)]);
+    }
+
+    #[test]
+    fn an_unreliable_receipt_is_acked_with_its_datagram() {
+        let mut a = session(1, 1);
+        let mut b = session(2, 2);
+        let now = SystemTime::now();
+
+        send_with_receipt(
+            &mut a,
+            vec![0xFE, 1].into(),
+            RakReliability::Unreliable,
+            3,
+            now,
+        );
+        deliver(&mut a, &mut b, now);
+        b.tick(now).unwrap();
+        deliver(&mut b, &mut a, now);
+
+        assert_eq!(receipts(&drain_outputs(&mut a)), vec![RakReceipt::Acked(3)]);
+    }
+
+    #[test]
+    fn an_unacknowledged_unreliable_receipt_is_lost_after_the_retransmission_timeout() {
+        let mut a = session(1, 1);
+        let now = SystemTime::now();
+
+        send_with_receipt(
+            &mut a,
+            vec![0xFE, 1].into(),
+            RakReliability::Unreliable,
+            3,
+            now,
+        );
+        drain_outputs(&mut a);
+        a.handle(RakSessionInput::Update(now)).unwrap();
+        assert!(receipts(&drain_outputs(&mut a)).is_empty());
+
+        a.handle(RakSessionInput::Update(now + Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(receipts(&drain_outputs(&mut a)), vec![RakReceipt::Lost(3)]);
+    }
+
+    #[test]
+    fn a_nacked_unreliable_receipt_is_lost_and_not_resent() {
+        let mut a = session(1, 1);
+        let mut b = session(2, 2);
+        let now = SystemTime::now();
+
+        send_with_receipt(
+            &mut a,
+            vec![0xFE, 1].into(),
+            RakReliability::Unreliable,
+            3,
+            now,
+        );
+        drain_outputs(&mut a);
+        send_with_receipt(
+            &mut a,
+            vec![0xFE, 2].into(),
+            RakReliability::Unreliable,
+            4,
+            now,
+        );
+        deliver(&mut a, &mut b, now);
+        b.tick(now).unwrap();
+        deliver(&mut b, &mut a, now);
+
+        let outputs = drain_outputs(&mut a);
+        let mut got = receipts(&outputs);
+        got.sort_by_key(|r| match r {
+            RakReceipt::Acked(id) | RakReceipt::Lost(id) => *id,
+        });
+        assert_eq!(got, vec![RakReceipt::Lost(3), RakReceipt::Acked(4)]);
+        assert!(datagrams_of(&outputs).is_empty());
+    }
+
+    #[test]
+    fn pending_receipts_are_lost_when_the_session_closes() {
+        let mut a = session(1, 1);
+        let now = SystemTime::now();
+
+        send_with_receipt(
+            &mut a,
+            vec![0xFE, 1].into(),
+            RakReliability::Reliable,
+            9,
+            now,
+        );
+        send_with_receipt(
+            &mut a,
+            vec![0xFE, 2].into(),
+            RakReliability::Unreliable,
+            8,
+            now,
+        );
+        drain_outputs(&mut a);
+        a.handle(RakSessionInput::DisconnectNow(now)).unwrap();
+
+        let outputs = drain_outputs(&mut a);
+        assert_eq!(
+            receipts(&outputs),
+            vec![RakReceipt::Lost(8), RakReceipt::Lost(9)]
+        );
+        assert!(matches!(
+            outputs.last(),
+            Some(RakSessionOutput::Disconnected(..))
+        ));
+    }
+
+    #[test]
+    fn receipt_reliabilities_on_the_wire_read_as_their_base() {
+        assert_eq!(RakReliability::try_from(5), Ok(RakReliability::Unreliable));
+        assert_eq!(RakReliability::try_from(6), Ok(RakReliability::Reliable));
+        assert_eq!(
+            RakReliability::try_from(7),
+            Ok(RakReliability::ReliableOrdered)
+        );
     }
 
     #[test]

@@ -14,6 +14,17 @@ pub enum RakSessionOutput {
     Disconnected(RakSessionId, RakDisconnectReason),
     /// How long the caller may wait before sending the next `Update`.
     Wait(Duration),
+    /// The outcome of a message sent with a receipt id.
+    Receipt(RakReceipt),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The outcome of a message sent with [`RakSendOptions::receipt`](crate::prelude::RakSendOptions::receipt).
+pub enum RakReceipt {
+    /// The peer acknowledged every datagram carrying the message.
+    Acked(u32),
+    /// The message was not acknowledged in time, or the session closed first.
+    Lost(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

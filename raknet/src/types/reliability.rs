@@ -1,6 +1,6 @@
 #[derive(Copy, Clone, Debug, PartialEq, Eq, facet::Facet)]
 #[repr(u8)]
-/// Delivery guarantee for a message. A message too large for one datagram is split, and an unreliable kind is promoted to its reliable equivalent. The `WithAckReceipt` kinds behave like their plain counterparts, since no acknowledgement receipt is surfaced.
+/// Delivery guarantee for a message. A message too large for one datagram is split, and an unreliable kind is promoted to its reliable equivalent.
 pub enum RakReliability {
     /// May be lost or duplicated, delivered in whatever order it arrives.
     Unreliable,
@@ -12,12 +12,6 @@ pub enum RakReliability {
     ReliableOrdered,
     /// Retransmitted until acknowledged, but a frame older than one already delivered on its channel is dropped.
     ReliableSequenced,
-    /// Same as `Unreliable`.
-    UnreliableWithAckReceipt,
-    /// Same as `Reliable`.
-    ReliableWithAckReceipt,
-    /// Same as `ReliableOrdered`.
-    ReliableOrderedWithAckReceipt,
 }
 
 impl RakReliability {
@@ -27,8 +21,6 @@ impl RakReliability {
             RakReliability::Reliable
                 | RakReliability::ReliableOrdered
                 | RakReliability::ReliableSequenced
-                | RakReliability::ReliableWithAckReceipt
-                | RakReliability::ReliableOrderedWithAckReceipt
         )
     }
 
@@ -40,10 +32,7 @@ impl RakReliability {
     }
 
     pub fn is_ordered(&self) -> bool {
-        matches!(
-            self,
-            RakReliability::ReliableOrdered | RakReliability::ReliableOrderedWithAckReceipt
-        )
+        matches!(self, RakReliability::ReliableOrdered)
     }
 }
 
@@ -52,14 +41,11 @@ impl TryFrom<u8> for RakReliability {
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            0 => Ok(RakReliability::Unreliable),
+            0 | 5 => Ok(RakReliability::Unreliable),
             1 => Ok(RakReliability::UnreliableSequenced),
-            2 => Ok(RakReliability::Reliable),
-            3 => Ok(RakReliability::ReliableOrdered),
+            2 | 6 => Ok(RakReliability::Reliable),
+            3 | 7 => Ok(RakReliability::ReliableOrdered),
             4 => Ok(RakReliability::ReliableSequenced),
-            5 => Ok(RakReliability::UnreliableWithAckReceipt),
-            6 => Ok(RakReliability::ReliableWithAckReceipt),
-            7 => Ok(RakReliability::ReliableOrderedWithAckReceipt),
             _ => Err(()),
         }
     }
@@ -67,15 +53,6 @@ impl TryFrom<u8> for RakReliability {
 
 impl From<RakReliability> for u8 {
     fn from(value: RakReliability) -> Self {
-        match value {
-            RakReliability::Unreliable => 0,
-            RakReliability::UnreliableSequenced => 1,
-            RakReliability::Reliable => 2,
-            RakReliability::ReliableOrdered => 3,
-            RakReliability::ReliableSequenced => 4,
-            RakReliability::UnreliableWithAckReceipt => 5,
-            RakReliability::ReliableWithAckReceipt => 6,
-            RakReliability::ReliableOrderedWithAckReceipt => 7,
-        }
+        value as u8
     }
 }

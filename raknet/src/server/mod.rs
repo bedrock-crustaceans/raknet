@@ -441,7 +441,7 @@ impl RakServer {
                         }
                     }
                     RakSessionOutput::Disconnected(..) => closed = true,
-                    RakSessionOutput::Wait(_) => {}
+                    RakSessionOutput::Wait(_) | RakSessionOutput::Receipt(_) => {}
                 }
             }
 

@@ -25,7 +25,7 @@ pub mod prelude {
         config::RakSessionConfig,
         error::RakSessionError,
         input::RakSessionInput,
-        output::{RakDisconnectReason, RakSessionOutput},
+        output::{RakDisconnectReason, RakReceipt, RakSessionOutput},
         state::RakSessionState,
     };
     pub use crate::types::*;

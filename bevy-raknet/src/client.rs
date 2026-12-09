@@ -1,7 +1,6 @@
 use crate::socket::{self, MAX_DATAGRAMS_PER_TICK, MAX_QUEUED_PACKETS};
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
-use raknet::prelude::Bytes;
 use raknet::prelude::{RakClient as RakClientIntl, RakSession as RakSessionIntl, *};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -60,6 +59,8 @@ pub enum RakClientEvent {
         /// Why the session closed.
         reason: RakDisconnectReason,
     },
+    /// The outcome of a message sent with a receipt id.
+    Receipt(RakReceipt),
 }
 
 /// A RakNet client over non-blocking UDP sockets, driven by [`RakClientPlugin`].
@@ -391,6 +392,9 @@ impl RakClient {
                     RakSessionOutput::Packet(_) => overflowed = true,
                     RakSessionOutput::Disconnected(_, r) => reason = Some(r),
                     RakSessionOutput::Wait(duration) => self.session_wake = Some(now + duration),
+                    RakSessionOutput::Receipt(receipt) => {
+                        self.events.push_back(RakClientEvent::Receipt(receipt));
+                    }
                 }
             }
 

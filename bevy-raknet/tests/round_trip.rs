@@ -20,6 +20,7 @@ enum ClientSeen {
     Connected,
     ConnectFailed,
     Disconnected,
+    Receipt(RakReceipt),
 }
 
 fn record_server(mut events: MessageReader<RakServerEvent>, mut log: ResMut<ServerLog>) {
@@ -31,6 +32,7 @@ fn record_client(mut events: MessageReader<RakClientEvent>, mut log: ResMut<Clie
         RakClientEvent::Connected => ClientSeen::Connected,
         RakClientEvent::ConnectFailed { .. } => ClientSeen::ConnectFailed,
         RakClientEvent::Disconnected { .. } => ClientSeen::Disconnected,
+        RakClientEvent::Receipt(receipt) => ClientSeen::Receipt(*receipt),
     }));
 }
 
@@ -169,6 +171,51 @@ fn ordered_packets_arrive_in_order() {
         received.len() == sent.len()
     });
     assert_eq!(received, sent);
+}
+
+#[test]
+fn receipts_are_reported_on_both_sides() {
+    let (mut server, mut client) = connect();
+    let id = server
+        .world()
+        .resource::<ServerLog>()
+        .0
+        .iter()
+        .find_map(|e| match e {
+            RakServerEvent::SessionConnected { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+
+    let options = RakSendOptions::new(RakReliability::Reliable, RakPriority::Immediate);
+    client
+        .world_mut()
+        .resource_mut::<RakClient>()
+        .send_with(vec![MESSAGE, 1], options.clone().receipt(42))
+        .unwrap();
+    server
+        .world_mut()
+        .resource_mut::<RakServer>()
+        .send_with(id, vec![MESSAGE, 2], options.receipt(7))
+        .unwrap();
+
+    tick_until(&mut server, &mut client, |server, client| {
+        let client_acked = client
+            .world()
+            .resource::<ClientLog>()
+            .0
+            .contains(&ClientSeen::Receipt(RakReceipt::Acked(42)));
+        let server_acked =
+            server
+                .world()
+                .resource::<ServerLog>()
+                .0
+                .contains(&RakServerEvent::Receipt {
+                    id,
+                    receipt: RakReceipt::Acked(7),
+                });
+        client_acked && server_acked
+    });
 }
 
 #[test]

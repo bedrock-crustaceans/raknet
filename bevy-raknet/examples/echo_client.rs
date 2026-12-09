@@ -47,6 +47,7 @@ fn on_event(mut events: MessageReader<RakClientEvent>, mut exit: MessageWriter<A
                 println!("disconnected: {reason:?}");
                 exit.write(AppExit::Success);
             }
+            RakClientEvent::Receipt(_) => {}
         }
     }
 }

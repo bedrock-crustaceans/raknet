@@ -1,12 +1,13 @@
 pub mod command;
 
 use crate::session::command::RakSessionMsg;
-use raknet::prelude::Bytes;
 use raknet::prelude::{RakSession as RakSessionIntl, *};
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::mpsc::{Receiver, Sender, UnboundedSender, channel, unbounded_channel};
+use tokio::sync::mpsc::{
+    Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
+};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep};
 use tracing::debug;
@@ -16,6 +17,7 @@ const SESSION_QUEUE_CAPACITY: usize = 4096;
 pub struct RakSession {
     pub(crate) msg_tx: UnboundedSender<RakSessionMsg>,
     pub(crate) buf_rx: Receiver<Bytes>,
+    pub(crate) receipt_rx: UnboundedReceiver<RakReceipt>,
     pub(crate) addr: SocketAddr,
     pub(crate) max_message_len: usize,
 }
@@ -28,6 +30,7 @@ impl RakSession {
     ) -> (Self, Sender<RakSessionInput>) {
         let (msg_tx, msg_rx) = unbounded_channel();
         let (buf_tx, buf_rx) = channel(SESSION_QUEUE_CAPACITY);
+        let (receipt_tx, receipt_rx) = unbounded_channel();
         let (tx, rx) = channel(SESSION_QUEUE_CAPACITY);
 
         let addr = session.addr;
@@ -123,6 +126,9 @@ impl RakSession {
                                 _ => {}
                             }
                         }
+                        RakSessionOutput::Receipt(receipt) => {
+                            let _ = receipt_tx.send(receipt);
+                        }
                         RakSessionOutput::Disconnected(..) => {
                             let _ = disconnect_tx.send(id);
                             return;
@@ -136,6 +142,7 @@ impl RakSession {
             Self {
                 msg_tx,
                 buf_rx,
+                receipt_rx,
                 addr,
                 max_message_len,
             },
@@ -152,6 +159,12 @@ impl RakSession {
             .await
             .map(Into::into)
             .ok_or(RakSessionError::Closed)
+    }
+
+    /// Waits for the outcome of the next message sent with a receipt id. Returns `None` once the
+    /// session has closed and every outcome has been read.
+    pub async fn recv_receipt(&mut self) -> Option<RakReceipt> {
+        self.receipt_rx.recv().await
     }
 
     /// Queues a message on channel `0`. Its first byte is its id, and ids `0x00..=0x85` are

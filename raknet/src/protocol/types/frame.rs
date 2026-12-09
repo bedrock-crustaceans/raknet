@@ -17,6 +17,8 @@ pub struct Frame {
     pub split_size: u32,
     pub split_id: u16,
     pub split_index: u32,
+    /// Local receipt id, never written to the wire.
+    pub receipt: Option<u32>,
 }
 
 impl Frame {
@@ -31,6 +33,7 @@ impl Frame {
             split_size: 0,
             split_id: 0,
             split_index: 0,
+            receipt: None,
         }
     }
 
@@ -119,6 +122,7 @@ impl RakCodec for Frame {
             split_size,
             split_id,
             split_index,
+            receipt: None,
         })
     }
 

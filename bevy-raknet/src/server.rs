@@ -42,7 +42,7 @@ impl RakServerPlugin {
 pub struct RakServerSet;
 
 /// Session events of a [`RakServer`].
-#[derive(Message, Clone, Copy, Debug)]
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RakServerEvent {
     /// A client finished connecting.
     SessionConnected {
@@ -59,6 +59,13 @@ pub enum RakServerEvent {
         id: RakSessionId,
         /// Why the session closed.
         reason: RakDisconnectReason,
+    },
+    /// The outcome of a message sent with a receipt id.
+    Receipt {
+        /// The session the message was sent on.
+        id: RakSessionId,
+        /// The outcome.
+        receipt: RakReceipt,
     },
 }
 
@@ -367,6 +374,10 @@ impl RakServer {
                     RakSessionOutput::Disconnected(_, r) => reason = Some(r),
                     RakSessionOutput::Wait(duration) => {
                         self.wakes.insert(id, now + duration);
+                    }
+                    RakSessionOutput::Receipt(receipt) => {
+                        self.events
+                            .push_back(RakServerEvent::Receipt { id, receipt });
                     }
                 }
             }

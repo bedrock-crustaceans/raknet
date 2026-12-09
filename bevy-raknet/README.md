@@ -90,6 +90,7 @@ fn on_event(mut events: MessageReader<RakClientEvent>, mut client: ResMut<RakCli
             }
             RakClientEvent::ConnectFailed { error } => println!("could not connect: {error}"),
             RakClientEvent::Disconnected { reason } => println!("disconnected: {reason:?}"),
+            RakClientEvent::Receipt(_) => {}
         }
     }
 }

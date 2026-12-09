@@ -10,6 +10,10 @@ pub struct RakSendOptions {
     /// The ordering channel, `0..32`. Ordered and sequenced messages are ordered independently on
     /// each channel; other reliabilities ignore it. Default `0`.
     pub channel: u8,
+    /// An id reported back once the message is acknowledged or lost. Reliable messages are only
+    /// lost if the session closes first; unreliable ones are lost when not acknowledged within the
+    /// retransmission timeout. Default `None`.
+    pub receipt: Option<u32>,
 }
 
 impl RakSendOptions {
@@ -19,12 +23,19 @@ impl RakSendOptions {
             reliability,
             priority,
             channel: 0,
+            receipt: None,
         }
     }
 
     /// Sets the ordering channel.
     pub fn channel(mut self, channel: u8) -> Self {
         self.channel = channel;
+        self
+    }
+
+    /// Requests a receipt with this id.
+    pub fn receipt(mut self, id: u32) -> Self {
+        self.receipt = Some(id);
         self
     }
 }

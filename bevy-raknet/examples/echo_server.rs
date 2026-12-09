@@ -33,6 +33,7 @@ fn log_sessions(mut events: MessageReader<RakServerEvent>) {
             RakServerEvent::SessionDisconnected { id, reason } => {
                 println!("{id:?} disconnected: {reason:?}")
             }
+            RakServerEvent::Receipt { .. } => {}
         }
     }
 }
