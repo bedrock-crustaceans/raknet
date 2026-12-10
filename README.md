@@ -19,14 +19,14 @@ A RakNet transport library written in Rust.
 [rust_url]: https://rust-lang.org/
 
 [license_badge_url]: https://img.shields.io/github/license/bedrock-crustaceans/raknet?style=flat-square
-[license_url]: LICENSE
+[license_url]: https://github.com/bedrock-crustaceans/raknet/blob/main/LICENSE
 <!-- BADGES -->
 
 ### Crates
 
-- **[`raknet`](raknet)** - a pure sans-io implementation (client, server, and session).
-- **[`raknet-tokio`](raknet-tokio)** - an async tokio wrapper over the sans-io crate.
-- **[`bevy-raknet`](bevy-raknet)** - a Bevy plugin wrapping the sans-io crate directly.
+- **[`raknet`](https://github.com/bedrock-crustaceans/raknet/tree/main/raknet)** - a pure sans-io implementation (client, server, and session).
+- **[`raknet-tokio`](https://github.com/bedrock-crustaceans/raknet/tree/main/raknet-tokio)** - an async tokio wrapper over the sans-io crate.
+- **[`bevy-raknet`](https://github.com/bedrock-crustaceans/raknet/tree/main/bevy-raknet)** - a Bevy plugin wrapping the sans-io crate directly.
 
 ### Installation
 
@@ -39,48 +39,48 @@ bevy-raknet = "0.1"     # Bevy plugins
 
 ### Usage
 
-- tokio server:
-    
-    ```rust
-    let mut server = RakServer::new(addr, |config| {
-        config.guid = 123456789;
-        config.message = Bytes::from_static(b"my server message");
+Tokio server:
+
+```rust
+let mut server = RakServer::new(addr, |config| {
+    config.guid = 123456789;
+    config.message = Bytes::from_static(b"my server message");
+});
+server.start().await?;
+
+loop {
+    let mut session = server.accept().await?;
+    tokio::spawn(async move {
+        while let Ok(packet) = session.recv().await {
+            let _ = session
+                .send(packet, RakReliability::ReliableOrdered, RakPriority::Immediate)
+                .await;
+        }
     });
-    server.start().await?;
-    
-    loop {
-        let mut session = server.accept().await?;
-        tokio::spawn(async move {
-            while let Ok(packet) = session.recv().await {
-                let _ = session
-                    .send(packet, RakReliability::ReliableOrdered, RakPriority::Immediate)
-                    .await;
-            }
-        });
-    }
-    ```
+}
+```
 
-- bevy server (see [`bevy-raknet`](bevy-raknet) for complete examples):
+Bevy server (see [`bevy-raknet`](https://github.com/bedrock-crustaceans/raknet/tree/main/bevy-raknet) for complete examples):
 
-    ```rust
-    app.add_plugins(RakServerPlugin)
-        .insert_resource(RakServer::new(addr, |_| {})?)
-        .add_systems(Update, (on_connect, echo));
-    
-    fn on_connect(mut events: MessageReader<RakServerEvent>, mut commands: Commands) {
-        for event in events.read() {
-            if let RakServerEvent::SessionConnected { id, .. } = event {
-                commands.spawn(Player(*id));
-            }
+```rust
+app.add_plugins(RakServerPlugin)
+    .insert_resource(RakServer::new(addr, |_| {})?)
+    .add_systems(Update, (on_connect, echo));
+
+fn on_connect(mut events: MessageReader<RakServerEvent>, mut commands: Commands) {
+    for event in events.read() {
+        if let RakServerEvent::SessionConnected { id, .. } = event {
+            commands.spawn(Player(*id));
         }
     }
-    
-    fn echo(mut server: ResMut<RakServer>) {
-        while let Some((id, packet)) = server.recv() {
-            let _ = server.send(id, packet, RakReliability::ReliableOrdered, RakPriority::Immediate);
-        }
+}
+
+fn echo(mut server: ResMut<RakServer>) {
+    while let Some((id, packet)) = server.recv() {
+        let _ = server.send(id, packet, RakReliability::ReliableOrdered, RakPriority::Immediate);
     }
-    ```
+}
+```
 
 ### Development
 

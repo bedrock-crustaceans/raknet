@@ -3,7 +3,7 @@
 RakNet client and server plugins for Bevy.
 
 The plugins drive a `RakServer` or `RakClient` resource in `PreUpdate` over non-blocking UDP
-sockets. Sessions run on the sans-io [`raknet`](../raknet) crate, so there is no async runtime and
+sockets. Sessions run on the sans-io [`raknet`](https://github.com/bedrock-crustaceans/raknet/tree/main/raknet) crate, so there is no async runtime and
 no background thread. Only `bevy_app` and `bevy_ecs` are required, so headless servers work.
 
 Early days: the API may still change between minor versions.
@@ -131,14 +131,15 @@ The `unchecked` feature adds `send_unchecked`, which skips the reserved id check
 `send` uses ordering channel 0. `send_with` takes a `RakSendOptions` for the rest:
 
 ```rust no_run
-# use bevy_raknet::prelude::*;
-# fn send(client: &mut RakClient) -> Result<(), RakSessionError> {
-let options = RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::High)
-    .channel(3)
-    .receipt(42);
-client.send_with(vec![0x86, 1], options)?;
-# Ok(())
-# }
+use bevy_raknet::prelude::*;
+
+fn send(client: &mut RakClient) -> Result<(), RakSessionError> {
+    let options = RakSendOptions::new(RakReliability::ReliableOrdered, RakPriority::High)
+        .channel(3)
+        .receipt(42);
+    client.send_with(vec![0x86, 1], options)?;
+    Ok(())
+}
 ```
 
 - Ordered and sequenced messages are ordered independently on each of the 32 channels. Nothing
